@@ -4,6 +4,9 @@ import AnnotationCanvas from './AnnotationCanvas'
 import AnnotationToolbar from './AnnotationToolbar'
 import StaticAnnotationLayer from './StaticAnnotationLayer'
 
+// Stable empty array — keeps `initialStrokes` referentially stable across renders
+const EMPTY_STROKES = []
+
 function RegalpaketViewer({ file, onClose, onAnnotationsChange }) {
   const { authFetch } = useAuth()
   const [manifest, setManifest] = useState(null)
@@ -23,10 +26,31 @@ function RegalpaketViewer({ file, onClose, onAnnotationsChange }) {
   // Preloaded images
   const imageCache = useRef({})
   const [currentImageLoaded, setCurrentImageLoaded] = useState(false)
+  // Tracks pages whose images finished loading (triggers re-render so the
+  // right page in two-page spread mode doesn't stay on "Loading page...")
+  const [loadedPages, setLoadedPages] = useState(() => new Set())
+  const markImageLoaded = useCallback((pageNum) => {
+    setLoadedPages(prev => {
+      if (prev.has(pageNum)) return prev
+      const next = new Set(prev)
+      next.add(pageNum)
+      return next
+    })
+  }, [])
+
+  // Per-side annotation canvas refs (two-page spread) + last side drawn on
+  const leftCanvasRef = useRef(null)
+  const rightCanvasRef = useRef(null)
+  const lastAnnotatedSideRef = useRef(null)
 
   const containerRef = useRef(null)
   const scrollRef = useRef(null)
   const imageRef = useRef(null)
+  // Track the page-turn animation timeout so it can be cleared on unmount
+  const animationTimeoutRef = useRef(null)
+  useEffect(() => () => {
+    if (animationTimeoutRef.current) clearTimeout(animationTimeoutRef.current)
+  }, [])
 
   // Annotation state
   const [annotationMode, setAnnotationMode] = useState(false)
@@ -66,11 +90,11 @@ function RegalpaketViewer({ file, onClose, onAnnotationsChange }) {
     loadManifest()
   }, [file.name, authFetch])
 
-  // Preload images
+  // Immediate load of nearby pages (current, previous, next, and +2 for two-page spread). No timers.
   useEffect(() => {
     if (!manifest) return
 
-    const preloadImage = (pageNum) => {
+    const loadNow = (pageNum) => {
       if (imageCache.current[pageNum]) return
 
       const img = new Image()
@@ -78,30 +102,47 @@ function RegalpaketViewer({ file, onClose, onAnnotationsChange }) {
       img.src = `/api/regalpaket/${encodeURIComponent(file.name)}/page/${pageNum}?v=${encodeURIComponent(manifest.created)}`
       img.onload = () => {
         imageCache.current[pageNum] = img
-        // If this is the current page, trigger update
-        if (pageNum === currentPage) {
-          setImageSize({ width: img.naturalWidth, height: img.naturalHeight })
-          setCurrentImageLoaded(true)
-        }
+        markImageLoaded(pageNum)
       }
     }
 
-    // Preload current, previous, and next pages
-    preloadImage(currentPage)
-    if (currentPage > 1) preloadImage(currentPage - 1)
-    if (currentPage < manifest.pageCount) preloadImage(currentPage + 1)
+    loadNow(currentPage)
+    if (currentPage > 1) loadNow(currentPage - 1)
+    if (currentPage < manifest.pageCount) loadNow(currentPage + 1)
+    if (twoPageSpread && currentPage + 2 <= manifest.pageCount) loadNow(currentPage + 2)
+  }, [manifest, currentPage, file.name, twoPageSpread, markImageLoaded])
 
-    // Preload all pages in background
+  // Background preload of the remaining pages. Depends only on the manifest/file
+  // so pagination does not re-trigger it; timers are tracked and cleared on cleanup.
+  useEffect(() => {
+    if (!manifest) return
+
+    const timeoutIds = []
     for (let i = 1; i <= manifest.pageCount; i++) {
-      setTimeout(() => preloadImage(i), i * 100)
+      if (imageCache.current[i]) continue
+      const id = setTimeout(() => {
+        if (imageCache.current[i]) return
+        const img = new Image()
+        img.src = `/api/regalpaket/${encodeURIComponent(file.name)}/page/${i}?v=${encodeURIComponent(manifest.created)}`
+        img.onload = () => {
+          imageCache.current[i] = img
+          markImageLoaded(i)
+        }
+      }, i * 100)
+      timeoutIds.push(id)
     }
-  }, [manifest, currentPage, file.name])
+    return () => timeoutIds.forEach(clearTimeout)
+  }, [manifest, file.name, markImageLoaded])
 
-  // Update image size when current page changes
+  // Update image size when current page changes (or its image finishes loading)
   useEffect(() => {
     const cached = imageCache.current[currentPage]
     if (cached) {
-      setImageSize({ width: cached.naturalWidth, height: cached.naturalHeight })
+      const naturalWidth = cached.naturalWidth
+      const naturalHeight = cached.naturalHeight
+      setImageSize(prev => (prev && prev.width === naturalWidth && prev.height === naturalHeight)
+        ? prev
+        : { width: naturalWidth, height: naturalHeight })
       setCurrentImageLoaded(true)
     } else {
       setCurrentImageLoaded(false)
@@ -110,7 +151,7 @@ function RegalpaketViewer({ file, onClose, onAnnotationsChange }) {
     if (!isAnimating) {
       setDisplayPage(currentPage)
     }
-  }, [currentPage, isAnimating])
+  }, [currentPage, loadedPages, isAnimating])
 
   const calculateFitScale = useCallback(() => {
     if (!scrollRef.current || !imageSize) return 1
@@ -134,6 +175,12 @@ function RegalpaketViewer({ file, onClose, onAnnotationsChange }) {
     return scale
   }, [scale, calculateFitScale])
 
+  const pageCount = manifest?.pageCount || 0
+
+  // Calculate the second page for two-page spread (right side)
+  const secondPage = twoPageSpread && currentPage < pageCount ? currentPage + 1 : null
+  const secondPageStrokes = secondPage ? (annotations[secondPage] || EMPTY_STROKES) : EMPTY_STROKES
+
   // Save annotations
   const saveAnnotations = useCallback(async (pageNumber, strokes) => {
     try {
@@ -156,9 +203,32 @@ function RegalpaketViewer({ file, onClose, onAnnotationsChange }) {
     saveAnnotations(currentPage, strokes)
   }, [currentPage, saveAnnotations])
 
+  const handlePageStrokesChange = useCallback((pageNum, strokes) => {
+    setAnnotations(prev => ({
+      ...prev,
+      [pageNum]: strokes
+    }))
+    saveAnnotations(pageNum, strokes)
+    if (twoPageSpread && secondPage) {
+      lastAnnotatedSideRef.current = pageNum === secondPage ? 'right' : 'left'
+    }
+  }, [twoPageSpread, secondPage, saveAnnotations])
+
   const handleUndo = useCallback(() => {
+    if (twoPageSpread && secondPage) {
+      const side = lastAnnotatedSideRef.current
+      const order = side === 'right' ? ['right', 'left'] : ['left', 'right']
+      for (const s of order) {
+        const ref = s === 'right' ? rightCanvasRef.current : leftCanvasRef.current
+        if (ref && ref.hasStrokes?.()) {
+          ref.undo()
+          return
+        }
+      }
+      return
+    }
     canvasRef.current?.undo()
-  }, [])
+  }, [twoPageSpread, secondPage])
 
   const zoomIn = () => setScale(s => Math.min((s ?? getEffectiveScale()) + 0.1, 2))
   const zoomOut = () => setScale(s => Math.max((s ?? getEffectiveScale()) - 0.1, 0.2))
@@ -175,7 +245,7 @@ function RegalpaketViewer({ file, onClose, onAnnotationsChange }) {
     setIsAnimating(true)
 
     // After animation completes, update to new page
-    setTimeout(() => {
+    animationTimeoutRef.current = setTimeout(() => {
       setCurrentPage(newPage)
       setDisplayPage(newPage)
       setIsAnimating(false)
@@ -194,7 +264,7 @@ function RegalpaketViewer({ file, onClose, onAnnotationsChange }) {
     setIsAnimating(true)
 
     // After animation completes, finalize the page change
-    setTimeout(() => {
+    animationTimeoutRef.current = setTimeout(() => {
       setCurrentPage(newPage)
       setIsAnimating(false)
       setAnimationDirection(null)
@@ -289,14 +359,11 @@ function RegalpaketViewer({ file, onClose, onAnnotationsChange }) {
   const renderedWidth = imageSize ? Math.round(imageSize.width * effectiveScale) : 0
   const renderedHeight = imageSize ? Math.round(imageSize.height * effectiveScale) : 0
 
-  const currentPageStrokes = annotations[currentPage] || []
+  const currentPageStrokes = annotations[currentPage] || EMPTY_STROKES
   const hasStrokes = currentPageStrokes.length > 0
-
-  const pageCount = manifest?.pageCount || 0
-
-  // Calculate the second page for two-page spread (right side)
-  const secondPage = twoPageSpread && currentPage < pageCount ? currentPage + 1 : null
-  const secondPageStrokes = secondPage ? (annotations[secondPage] || []) : []
+  const hasSpreadStrokes = twoPageSpread && secondPage
+    ? (currentPageStrokes.length > 0) || (secondPageStrokes.length > 0)
+    : hasStrokes
 
   if (loading) {
     return (
@@ -328,7 +395,7 @@ function RegalpaketViewer({ file, onClose, onAnnotationsChange }) {
         <div className="pdf-header">
           <h2 className="pdf-title">
             <span className="regal-badge">R</span>
-            {manifest?.name || file.name.replace(/\.regal$/i, '')}
+            {manifest?.name || file.name.split('/').pop().replace(/\.regal$/i, '')}
           </h2>
           <div className="pdf-controls">
             <button className="pdf-control-btn" onClick={zoomOut} title="Zoom out">-</button>
@@ -371,6 +438,15 @@ function RegalpaketViewer({ file, onClose, onAnnotationsChange }) {
             <button className="pdf-control-btn" onClick={toggleFullscreen} title={isFullscreen ? 'Exit fullscreen' : 'Fullscreen'}>
               {isFullscreen ? '⤓' : '⤢'}
             </button>
+            <span className="pdf-divider">|</span>
+            <a
+              className="pdf-control-btn"
+              href={`/api/files/${encodeURIComponent(file.name)}/download`}
+              download
+              title="Download original PDF"
+            >
+              ⬇
+            </a>
           </div>
           <button className="pdf-close" onClick={onClose}>×</button>
         </div>
@@ -387,7 +463,7 @@ function RegalpaketViewer({ file, onClose, onAnnotationsChange }) {
           stamp={annotationStamp}
           onStampChange={setAnnotationStamp}
           onUndo={handleUndo}
-          canUndo={hasStrokes}
+          canUndo={hasSpreadStrokes}
         />
 
         <div
@@ -416,7 +492,19 @@ function RegalpaketViewer({ file, onClose, onAnnotationsChange }) {
                       </div>
                     )}
                     {showAnnotations && renderedWidth > 0 && renderedHeight > 0 && (
-                      <StaticAnnotationLayer width={renderedWidth} height={renderedHeight} strokes={currentPageStrokes} />
+                      <AnnotationCanvas
+                        key={`${file.name}-${currentPage}`}
+                        ref={leftCanvasRef}
+                        width={renderedWidth}
+                        height={renderedHeight}
+                        tool={annotationTool}
+                        color={annotationColor}
+                        lineWidth={annotationLineWidth}
+                        stamp={annotationStamp}
+                        enabled={annotationMode}
+                        initialStrokes={currentPageStrokes}
+                        onStrokesChange={(strokes) => handlePageStrokesChange(currentPage, strokes)}
+                      />
                     )}
                   </div>
                 </div>
@@ -437,7 +525,19 @@ function RegalpaketViewer({ file, onClose, onAnnotationsChange }) {
                         </div>
                       )}
                       {showAnnotations && renderedWidth > 0 && renderedHeight > 0 && (
-                        <StaticAnnotationLayer width={renderedWidth} height={renderedHeight} strokes={secondPageStrokes} />
+                        <AnnotationCanvas
+                          key={`${file.name}-${secondPage}`}
+                          ref={rightCanvasRef}
+                          width={renderedWidth}
+                          height={renderedHeight}
+                          tool={annotationTool}
+                          color={annotationColor}
+                          lineWidth={annotationLineWidth}
+                          stamp={annotationStamp}
+                          enabled={annotationMode}
+                          initialStrokes={secondPageStrokes}
+                          onStrokesChange={(strokes) => handlePageStrokesChange(secondPage, strokes)}
+                        />
                       )}
                     </div>
                   </div>

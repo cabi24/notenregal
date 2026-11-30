@@ -1126,8 +1126,13 @@ body {
 .pdf-scroll-container {
   flex: 1;
   overflow: auto;
+  /* No justify-content/align-items center here: in a scrolling flexbox it
+     pushes overflowing content into negative scroll space, making the
+     top/left unreachable when zoomed in. Instead, let direct children
+     center themselves via margin: auto (collapses to 0 when content
+     overflows, keeping the top-left reachable via scrollbars). */
   display: flex;
-  justify-content: center;
+  flex-direction: column;
   padding: 35px;
 
   /* Aged paper background */
@@ -1137,6 +1142,12 @@ body {
     /* Paper texture */
     url("data:image/svg+xml,%3Csvg viewBox='0 0 200 200' xmlns='http://www.w3.org/2000/svg'%3E%3Cfilter id='paper'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='0.04' numOctaves='5' /%3E%3C/filter%3E%3Crect width='100%25' height='100%25' filter='url(%23paper)' opacity='0.03'/%3E%3C/svg%3E"),
     linear-gradient(180deg, #3d3530 0%, #2d2825 50%, #252220 100%);
+}
+
+.pdf-scroll-container > .react-pdf__Document,
+.pdf-scroll-container > .regal-book-wrapper {
+  margin: auto;
+  flex-shrink: 0;
 }
 
 .pdf-scroll-container .react-pdf__Document {
@@ -1192,6 +1203,37 @@ body {
   color: #cc6b5a;
 }
 
+/* Inline conversion error banner (shown inside the viewer, above the page area) */
+.pdf-convert-error {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 10px 18px;
+  background: rgba(180, 80, 80, 0.18);
+  border-bottom: 1px solid rgba(180, 80, 80, 0.4);
+  color: #e8a89a;
+  font-family: var(--font-body);
+  font-size: 0.95rem;
+  flex-shrink: 0;
+}
+
+.pdf-convert-error-dismiss {
+  background: none;
+  border: none;
+  color: inherit;
+  font-size: 1.2rem;
+  line-height: 1;
+  cursor: pointer;
+  padding: 2px 8px;
+  opacity: 0.8;
+  transition: opacity 0.2s ease;
+}
+
+.pdf-convert-error-dismiss:hover {
+  opacity: 1;
+}
+
 /* Fullscreen mode */
 .pdf-fullscreen {
   width: 100% !important;
@@ -1203,7 +1245,6 @@ body {
 .pdf-fullscreen .pdf-scroll-container {
   background: #1a1815;
   overflow: auto;
-  overflow-x: hidden;
 }
 
 .pdf-container:fullscreen {
@@ -2067,6 +2108,8 @@ body {
   justify-content: center;
   position: relative;
   transform-style: preserve-3d;
+  /* Never collapse or shrink when zoomed in inside the scroll container */
+  flex-shrink: 0;
 }
 
 /* Page container */

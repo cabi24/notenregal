@@ -16,6 +16,7 @@ function PdfViewer({ file, onClose, onConvertToRegal }) {
   const [currentPage, setCurrentPage] = useState(1)
   const [isFullscreen, setIsFullscreen] = useState(false)
   const [converting, setConverting] = useState(false)
+  const [convertError, setConvertError] = useState(null)
   const containerRef = useRef(null)
   const scrollRef = useRef(null)
 
@@ -146,8 +147,14 @@ function PdfViewer({ file, onClose, onConvertToRegal }) {
   const handleConvertToRegal = async () => {
     if (converting) return
     setConverting(true)
+    setConvertError(null)
     try {
-      await onConvertToRegal?.()
+      const result = await onConvertToRegal?.()
+      if (result && result.success === false) {
+        setConvertError(result.error || 'Failed to convert to Regalpaket')
+      }
+    } catch (err) {
+      setConvertError(err?.message || 'Failed to convert to Regalpaket')
     } finally {
       setConverting(false)
     }
@@ -170,7 +177,7 @@ function PdfViewer({ file, onClose, onConvertToRegal }) {
         onClick={(e) => e.stopPropagation()}
       >
         <div className="pdf-header">
-          <h2 className="pdf-title">{file.name.replace(/\.pdf$/i, '')}</h2>
+          <h2 className="pdf-title">{file.name.split('/').pop().replace(/\.pdf$/i, '')}</h2>
           <div className="pdf-controls">
             <button className="pdf-control-btn" onClick={zoomOut} title="Zoom out">-</button>
             <button
@@ -190,6 +197,15 @@ function PdfViewer({ file, onClose, onConvertToRegal }) {
               {isFullscreen ? '⤓' : '⤢'}
             </button>
             <span className="pdf-divider">|</span>
+            <a
+              className="pdf-control-btn"
+              href={`/api/files/${encodeURIComponent(file.name)}/download`}
+              download
+              title="Download PDF"
+            >
+              ⬇
+            </a>
+            <span className="pdf-divider">|</span>
             <button
               className="pdf-control-btn regal-convert-btn"
               onClick={handleConvertToRegal}
@@ -201,6 +217,20 @@ function PdfViewer({ file, onClose, onConvertToRegal }) {
           </div>
           <button className="pdf-close" onClick={onClose}>×</button>
         </div>
+
+        {convertError && (
+          <div className="pdf-convert-error" role="alert">
+            <span>⚠ {convertError}</span>
+            <button
+              type="button"
+              className="pdf-convert-error-dismiss"
+              onClick={() => setConvertError(null)}
+              aria-label="Dismiss conversion error"
+            >
+              ×
+            </button>
+          </div>
+        )}
 
         <div
           className="pdf-scroll-container"

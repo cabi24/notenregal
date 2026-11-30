@@ -9,6 +9,12 @@ const util = require('util');
 
 const app = express();
 
+// Optional proxy support: TRUST_PROXY=true|false|number|string
+if (process.env.TRUST_PROXY !== undefined && process.env.TRUST_PROXY !== '') {
+  const tp = process.env.TRUST_PROXY
+  app.set('trust proxy', tp === 'true' ? true : (/^\d+$/.test(tp) ? Number(tp) : tp))
+}
+
 // Configuration via environment variables
 const PORT = process.env.PORT || 3001;
 const DATA_PATH = process.env.DATA_PATH || path.join(__dirname, '..');
@@ -19,6 +25,13 @@ const SHELVES_FILE = path.join(DATA_PATH, 'shelves.json');
 const ANNOTATIONS_FILE = path.join(DATA_PATH, 'annotations.json');
 const AUTH_FILE = path.join(DATA_PATH, 'auth.json');
 const FAVORITES_FILE = path.join(DATA_PATH, 'favorites.json');
+const METADATA_FILE = path.join(DATA_PATH, 'metadata.json');
+const METADATA_FIELDS = ['composer', 'year', 'genre', 'instrument', 'players', 'origin', 'comments'];
+
+// Metadata key derives from a file name (extension-less, lower cased)
+function getMetadataKey(fileName) {
+  return fileName.replace(/\.(pdf|regal)$/i, '').toLowerCase();
+}
 
 // Write to a temp file and rename over the target, so a crash mid-write
 // can't leave a truncated file behind
@@ -32,19 +45,78 @@ function writeJsonAtomic(file, data) {
   writeFileAtomic(file, JSON.stringify(data, null, 2));
 }
 
-// Resolve a file name to an absolute path directly inside LIBRARY_PATH, or
-// return null if it would point anywhere else. Express has already
-// URL-decoded route params, so names must not be decoded again.
+// Resolve a file name to an absolute path inside LIBRARY_PATH, or return null if
+// it would point anywhere else. Names may be relative forward-slash paths like
+// "Beethoven/Sonata.pdf"; Express has already URL-decoded route params, so names
+// must not be decoded again. Rejects null bytes, backslashes, leading/trailing
+// slashes, empty segments, ".", "..", and any segment starting with a dot
+// (blocks .temp-* and hidden files/dirs).
 function resolveLibraryFile(name) {
-  if (typeof name !== 'string' || !name || name.includes('\0')) {
+  if (typeof name !== "string" || !name || name.includes("\0")) {
     return null;
+  }
+  if (name.includes("\\")) {
+    return null;
+  }
+  if (name.startsWith("/") || name.endsWith("/")) {
+    return null;
+  }
+  const segments = name.split("/");
+  for (const segment of segments) {
+    if (segment === "" || segment === "." || segment === ".." || segment.startsWith(".")) {
+      return null;
+    }
   }
   const root = path.resolve(LIBRARY_PATH);
   const resolved = path.resolve(root, name);
-  if (path.dirname(resolved) !== root) {
+  if (!resolved.startsWith(root + path.sep)) {
     return null;
   }
   return resolved;
+}
+
+// Recursively list .pdf/.regal files under dir (default: LIBRARY_PATH).
+// Skips dot-prefixed names. Returns [{ name, folder, fullPath }] with name
+// relative to the library root ("" for the top level).
+function scanLibraryFiles(dir = LIBRARY_PATH, relPrefix = "") {
+  if (!fs.existsSync(dir)) return [];
+  const results = [];
+  for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+    if (entry.name.startsWith(".")) continue;
+    const fullPath = path.join(dir, entry.name);
+    const relName = relPrefix ? `${relPrefix}/${entry.name}` : entry.name;
+    if (entry.isDirectory()) {
+      results.push(...scanLibraryFiles(fullPath, relName));
+    } else if (entry.isFile()) {
+      const lower = entry.name.toLowerCase();
+      if (lower.endsWith(".pdf") || lower.endsWith(".regal")) {
+        results.push({ name: relName, folder: relPrefix, fullPath });
+      }
+    }
+  }
+  return results;
+}
+
+// Remove now-empty parent folders under LIBRARY_PATH (e.g. after deleting the
+// last file in a subfolder). Stops at non-empty or unreadable folders.
+function pruneEmptyParentDirs(filePath) {
+  const root = path.resolve(LIBRARY_PATH);
+  let dir = path.dirname(filePath);
+  while (dir !== root && dir.startsWith(root + path.sep)) {
+    let entries;
+    try {
+      entries = fs.readdirSync(dir);
+    } catch {
+      return;
+    }
+    if (entries.length > 0) return;
+    try {
+      fs.rmdirSync(dir);
+    } catch {
+      return;
+    }
+    dir = path.dirname(dir);
+  }
 }
 
 // A library entry name: a PDF or Regalpaket directly inside LIBRARY_PATH.
@@ -258,7 +330,7 @@ const upload = multer({
   }
 });
 
-app.use(express.json());
+app.use(express.json({ limit: '10mb' }));
 
 // ========================================
 // AUTH ENDPOINTS (no auth required)
@@ -371,9 +443,6 @@ app.post('/api/auth/change-password', requireAuth, async (req, res) => {
   }
 });
 
-// Serve files from library (protected)
-app.use('/library', requireAuth, express.static(LIBRARY_PATH));
-
 // Initialize shelves.json if it doesn't exist
 function initShelvesFile() {
   if (!fs.existsSync(SHELVES_FILE)) {
@@ -419,6 +488,22 @@ function writeFavorites(data) {
 
 function writeAnnotations(data) {
   writeJsonAtomic(ANNOTATIONS_FILE, data);
+}
+
+// Initialize metadata.json if it doesn't exist
+function initMetadataFile() {
+  if (!fs.existsSync(METADATA_FILE)) {
+    fs.writeFileSync(METADATA_FILE, JSON.stringify({ metadata: {} }, null, 2));
+  }
+}
+
+function readMetadata() {
+  initMetadataFile();
+  return JSON.parse(fs.readFileSync(METADATA_FILE, 'utf8'));
+}
+
+function writeMetadata(data) {
+  writeJsonAtomic(METADATA_FILE, data);
 }
 
 // Save or clear one page's strokes for a PDF or Regalpaket
@@ -470,6 +555,15 @@ function moveFileReferences(oldName, newName, { overwriteAnnotations = true } = 
       .map(f => f === oldName ? newName : f);
   }
   writeAnnotations(annotationsData);
+  // metadata.json: move key to the new name
+  const metadataData = readMetadata();
+  const oldKey = getMetadataKey(oldName);
+  const newKey = getMetadataKey(newName);
+  if (oldKey !== newKey && metadataData.metadata[oldKey]) {
+    metadataData.metadata[newKey] = metadataData.metadata[oldKey];
+    delete metadataData.metadata[oldKey];
+    writeMetadata(metadataData);
+  }
 }
 
 // Regalpakete made before annotations moved to annotations.json carry them
@@ -509,12 +603,12 @@ async function importRegalAnnotations(fileName) {
 // shows their annotation badges without opening each one first
 async function importAllRegalAnnotations() {
   if (!fs.existsSync(LIBRARY_PATH)) return;
-  for (const f of fs.readdirSync(LIBRARY_PATH)) {
-    if (!f.toLowerCase().endsWith('.regal')) continue;
+  for (const f of scanLibraryFiles()) {
+    if (!f.name.toLowerCase().endsWith(".regal")) continue;
     try {
-      await importRegalAnnotations(f);
+      await importRegalAnnotations(f.name);
     } catch (err) {
-      console.error(`Failed to import annotations from ${f}:`, err.message);
+      console.error("Failed to import annotations from " + f.name + ":", err.message);
     }
   }
 }
@@ -558,69 +652,314 @@ app.get('/api/files', requireAuth, (req, res) => {
     if (!fs.existsSync(LIBRARY_PATH)) {
       fs.mkdirSync(LIBRARY_PATH, { recursive: true });
     }
-    const files = fs.readdirSync(LIBRARY_PATH)
-      .filter(f => f.toLowerCase().endsWith('.pdf') || f.toLowerCase().endsWith('.regal'))
-      .map(f => {
-        const isRegal = f.toLowerCase().endsWith('.regal');
-        const stats = fs.statSync(path.join(LIBRARY_PATH, f));
-        return {
-          name: f,
-          path: `/library/${encodeURIComponent(f)}`,
-          type: isRegal ? 'regal' : 'pdf',
-          mtime: stats.mtimeMs
-        };
-      });
+    const files = scanLibraryFiles().map(f => {
+      const isRegal = f.name.toLowerCase().endsWith(".regal");
+      const stats = fs.statSync(f.fullPath);
+      return {
+        name: f.name,
+        path: "/library/" + encodeURIComponent(f.name),
+        type: isRegal ? "regal" : "pdf",
+        mtime: stats.mtimeMs,
+        folder: f.folder
+      };
+    });
     res.json(files);
   } catch (err) {
     res.status(500).json({ error: err.message });
   }
 });
 
-// Rename a file
-app.put('/api/files/:fileName/rename', requireAuth, (req, res) => {
+// Download a library file (PDF or Regalpaket's original PDF)
+app.get('/api/files/:fileName/download', requireAuth, async (req, res) => {
   try {
     const { fileName } = req.params;
-    const { newName } = req.body;
 
-    if (typeof newName !== 'string' || !newName.trim()) {
-      return res.status(400).json({ error: 'New name is required' });
+    if (!isLibraryFileName(fileName)) {
+      return res.status(400).json({ error: 'Invalid file name' });
+    }
+    const filePath = resolveLibraryFile(fileName);
+    if (!fs.existsSync(filePath)) {
+      return res.status(404).json({ error: 'File not found' });
+    }
+
+    if (fileName.toLowerCase().endsWith('.pdf')) {
+      const downloadName = path.posix.basename(fileName);
+      const safeAscii = downloadName.replace(/["\\\r\n]/g, '_');
+      res.setHeader('Content-Disposition', `attachment; filename="${safeAscii}"; filename*=UTF-8''${encodeURIComponent(downloadName)}`);
+      res.setHeader('Content-Type', 'application/pdf');
+      return res.sendFile(filePath);
+    }
+
+    if (fileName.toLowerCase().endsWith('.regal')) {
+      const directory = await openRegalZip(filePath);
+      const entry = directory.files.find(f => f.path === 'original.pdf');
+      if (!entry) {
+        return res.status(404).json({ error: 'Original PDF not found in Regalpaket' });
+      }
+      const buf = await entry.buffer();
+      const downloadName = path.posix.basename(fileName).replace(/\.regal$/i, ".pdf");
+      const safeAscii = downloadName.replace(/["\\\r\n]/g, '_');
+      res.setHeader('Content-Disposition', `attachment; filename="${safeAscii}"; filename*=UTF-8''${encodeURIComponent(downloadName)}`);
+      res.setHeader('Content-Type', 'application/pdf');
+      return res.send(buf);
+    }
+
+    return res.status(400).json({ error: 'Invalid file name' });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+// Delete a file and remove every reference to it
+app.delete('/api/files/:fileName', requireAuth, (req, res) => {
+  try {
+    const { fileName } = req.params;
+
+    if (!isLibraryFileName(fileName)) {
+      return res.status(400).json({ error: 'Invalid file name' });
+    }
+    const filePath = resolveLibraryFile(fileName);
+    if (!fs.existsSync(filePath)) {
+      return res.status(404).json({ error: 'File not found' });
+    }
+
+    fs.unlinkSync(filePath);
+    pruneEmptyParentDirs(filePath);
+    evictRegalZip(filePath);
+
+    // metadata.json: drop the key only if no sibling file remains on disk
+    const metaBase = fileName.slice(0, fileName.length - path.extname(fileName).length);
+    const siblingExt = path.extname(fileName).toLowerCase() === '.regal' ? '.pdf' : '.regal';
+    const siblingPath = resolveLibraryFile(metaBase + siblingExt);
+    if (!siblingPath || !fs.existsSync(siblingPath)) {
+      const metadataData = readMetadata();
+      const metaKey = getMetadataKey(fileName);
+      if (metadataData.metadata && metadataData.metadata[metaKey]) {
+        delete metadataData.metadata[metaKey];
+        writeMetadata(metadataData);
+      }
+    }
+
+    // shelves.json: drop fileName from every shelf
+    const shelvesData = readShelves();
+    let shelvesChanged = false;
+    for (const shelf of shelvesData.shelves) {
+      const before = shelf.files.length;
+      shelf.files = shelf.files.filter(f => f !== fileName);
+      if (shelf.files.length !== before) shelvesChanged = true;
+    }
+    if (shelvesChanged) writeShelves(shelvesData);
+
+    // favorites.json
+    const favoritesData = readFavorites();
+    const favBefore = favoritesData.favorites.length;
+    favoritesData.favorites = favoritesData.favorites.filter(f => f !== fileName);
+    if (favoritesData.favorites.length !== favBefore) writeFavorites(favoritesData);
+
+    // annotations.json
+    const annotationsData = readAnnotations();
+    let annotationsChanged = false;
+    if (annotationsData.annotations && annotationsData.annotations[fileName]) {
+      delete annotationsData.annotations[fileName];
+      annotationsChanged = true;
+    }
+    if (annotationsData.importedRegalpakete) {
+      const impBefore = annotationsData.importedRegalpakete.length;
+      annotationsData.importedRegalpakete = annotationsData.importedRegalpakete.filter(f => f !== fileName);
+      if (annotationsData.importedRegalpakete.length !== impBefore) annotationsChanged = true;
+    }
+    if (annotationsChanged) writeAnnotations(annotationsData);
+
+    res.json({ success: true, deleted: fileName });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+// Rename a file
+app.put("/api/files/:fileName/rename", requireAuth, (req, res) => {
+  try {
+    const { fileName } = req.params;
+    const { newName, renamePair } = req.body;
+
+    if (typeof newName !== "string" || !newName.trim()) {
+      return res.status(400).json({ error: "New name is required" });
     }
 
     // Get file extension
     const ext = path.extname(fileName).toLowerCase();
-    // Ensure new name has same extension
-    let finalNewName = newName.trim();
-    if (!finalNewName.toLowerCase().endsWith(ext)) {
-      finalNewName = finalNewName + ext;
+    const dirPrefix = path.posix.dirname(fileName);
+
+    // Keep the renamed file inside its current subfolder
+    const baseInput = newName.trim();
+    if (dirPrefix !== "." && /[/\\]/.test(baseInput)) {
+      return res.status(400).json({ error: "Invalid file name" });
     }
+    let baseName = baseInput;
+    if (!baseName.toLowerCase().endsWith(ext)) {
+      baseName = baseName + ext;
+    }
+    const finalNewName = dirPrefix !== "." ? `${dirPrefix}/${baseName}` : baseName;
 
     if (!isLibraryFileName(fileName) || !isLibraryFileName(finalNewName)) {
-      return res.status(400).json({ error: 'Invalid file name' });
+      return res.status(400).json({ error: "Invalid file name" });
     }
 
     const oldPath = resolveLibraryFile(fileName);
     const newPath = resolveLibraryFile(finalNewName);
 
     if (!fs.existsSync(oldPath)) {
-      return res.status(404).json({ error: 'File not found' });
+      return res.status(404).json({ error: "File not found" });
     }
 
     if (fs.existsSync(newPath) && oldPath !== newPath) {
-      return res.status(400).json({ error: 'A file with that name already exists' });
+      return res.status(400).json({ error: "A file with that name already exists" });
+    }
+
+    // Paired rename: a .regal/.pdf pair shares a base name
+    let oldSiblingPath = null;
+    let oldSibling = null;
+    let newSibling = null;
+    let newSiblingPath = null;
+    if (renamePair === true) {
+      const siblingExt = ext === ".regal" ? ".pdf" : ".regal";
+      const prefix = dirPrefix === "." ? "" : `${dirPrefix}/`;
+      const oldFile = path.posix.basename(fileName);
+      const oldStem = oldFile.slice(0, oldFile.length - path.extname(oldFile).length);
+      const newFile = path.posix.basename(finalNewName);
+      const newStem = newFile.slice(0, newFile.length - path.extname(newFile).length);
+      oldSibling = prefix + oldStem + siblingExt;
+      oldSiblingPath = resolveLibraryFile(oldSibling);
+      if (oldSiblingPath && fs.existsSync(oldSiblingPath)) {
+        newSibling = prefix + newStem + siblingExt;
+        if (!isLibraryFileName(newSibling)) {
+          return res.status(400).json({ error: "Invalid file name" });
+        }
+        newSiblingPath = resolveLibraryFile(newSibling);
+        if (newSiblingPath !== oldSiblingPath && fs.existsSync(newSiblingPath)) {
+          return res.status(400).json({ error: "A file with that name already exists" });
+        }
+      } else {
+        oldSibling = null;
+        oldSiblingPath = null;
+        newSibling = null;
+        newSiblingPath = null;
+      }
     }
 
     // Rename the file
     fs.renameSync(oldPath, newPath);
+    if (oldSiblingPath) {
+      fs.renameSync(oldSiblingPath, newSiblingPath);
+    }
+
+    evictRegalZip(oldPath);
+    if (oldSiblingPath) evictRegalZip(oldSiblingPath);
 
     // Update shelves, favorites and annotations
     moveFileReferences(fileName, finalNewName);
+    if (oldSibling) {
+      moveFileReferences(oldSibling, newSibling);
+    }
 
-    res.json({
+    const response = {
       success: true,
       oldName: fileName,
       newName: finalNewName,
       path: `/library/${encodeURIComponent(finalNewName)}`
-    });
+    };
+    if (newSibling) {
+      response.renamedPair = newSibling;
+    }
+    res.json(response);
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+// Move a file (and its paired sibling) into a composer-named subfolder
+app.post("/api/files/:fileName/organize", requireAuth, (req, res) => {
+  try {
+    const { fileName } = req.params;
+
+    if (!isLibraryFileName(fileName)) {
+      return res.status(400).json({ error: "Invalid file name" });
+    }
+    const oldPath = resolveLibraryFile(fileName);
+    if (!fs.existsSync(oldPath)) {
+      return res.status(404).json({ error: "File not found" });
+    }
+
+    const metadataData = readMetadata();
+    const key = getMetadataKey(fileName);
+    const composer = String(metadataData.metadata?.[key]?.composer || "").trim();
+    if (!composer) {
+      return res.status(400).json({ error: "Set a composer in Sheet Details before organizing into a folder" });
+    }
+
+    // Sanitize the composer into a single safe folder segment
+    let folderName = composer.replace(/[/\\:*?"<>|\0]+/g, "-");
+    folderName = folderName.replace(/^[.\s]+/, "").replace(/\s+/g, " ").trim();
+    if (!folderName) {
+      return res.status(400).json({ error: "Could not derive a safe folder name from the composer" });
+    }
+
+    const baseFileName = path.posix.basename(fileName);
+    const targetName = `${folderName}/${baseFileName}`;
+
+    if (targetName === fileName) {
+      return res.json({ success: true, oldName: fileName, newName: fileName, unchanged: true });
+    }
+
+    if (!isLibraryFileName(targetName)) {
+      return res.status(400).json({ error: "Invalid target name" });
+    }
+    const targetPath = resolveLibraryFile(targetName);
+    if (fs.existsSync(targetPath)) {
+      return res.status(400).json({ error: "A file with that name already exists" });
+    }
+
+    // Paired sibling (.pdf/.regal share a stem): check for collisions first
+    const ext = path.extname(fileName).toLowerCase();
+    const siblingExt = ext === ".regal" ? ".pdf" : ".regal";
+    const oldStem = fileName.slice(0, fileName.length - path.extname(fileName).length);
+    const oldSibling = oldStem + siblingExt;
+    const oldSiblingPath = resolveLibraryFile(oldSibling);
+    const hasSibling = Boolean(oldSiblingPath) && fs.existsSync(oldSiblingPath);
+    let targetSibling = null;
+    let targetSiblingPath = null;
+    if (hasSibling) {
+      targetSibling = `${folderName}/${path.posix.basename(oldSibling)}`;
+      if (!isLibraryFileName(targetSibling)) {
+        return res.status(400).json({ error: "Invalid file name" });
+      }
+      targetSiblingPath = resolveLibraryFile(targetSibling);
+      if (fs.existsSync(targetSiblingPath)) {
+        return res.status(400).json({ error: "A file with that name already exists" });
+      }
+    }
+
+    fs.mkdirSync(path.dirname(targetPath), { recursive: true });
+    fs.renameSync(oldPath, targetPath);
+    if (hasSibling) {
+      fs.renameSync(oldSiblingPath, targetSiblingPath);
+    }
+
+    evictRegalZip(oldPath);
+    if (hasSibling) evictRegalZip(oldSiblingPath);
+
+    moveFileReferences(fileName, targetName);
+    if (hasSibling) {
+      moveFileReferences(oldSibling, targetSibling);
+    }
+
+    pruneEmptyParentDirs(oldPath);
+
+    const response = { success: true, oldName: fileName, newName: targetName, folder: folderName };
+    if (targetSibling) {
+      response.movedPair = targetSibling;
+    }
+    res.json(response);
   } catch (err) {
     res.status(500).json({ error: err.message });
   }
@@ -826,9 +1165,76 @@ app.delete('/api/favorites/:fileName', requireAuth, (req, res) => {
   }
 });
 
+// Get all sheet metadata
+app.get('/api/metadata', requireAuth, (req, res) => {
+  try {
+    const data = readMetadata();
+    res.json(data);
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+// Save sheet metadata for a file
+app.put('/api/metadata/:fileName', requireAuth, (req, res) => {
+  try {
+    const { fileName } = req.params;
+    if (!isLibraryFileName(fileName)) {
+      return res.status(400).json({ error: 'Invalid file name' });
+    }
+    const filePath = resolveLibraryFile(fileName);
+    if (!fs.existsSync(filePath)) {
+      return res.status(404).json({ error: 'File not found' });
+    }
+    const cleaned = {};
+    for (const field of METADATA_FIELDS) {
+      const value = req.body[field];
+      if (typeof value !== 'string') continue;
+      const trimmed = value.trim();
+      if (!trimmed) continue;
+      const maxLen = field === 'comments' ? 2000 : 200;
+      cleaned[field] = trimmed.slice(0, maxLen);
+    }
+    const key = getMetadataKey(fileName);
+    const data = readMetadata();
+    if (Object.keys(cleaned).length === 0) {
+      delete data.metadata[key];
+    } else {
+      data.metadata[key] = cleaned;
+    }
+    writeMetadata(data);
+    res.json({ success: true, key, metadata: cleaned });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
 // ========================================
 // REGALPAKET API
 // ========================================
+
+// Bounded in-memory cache of .regal zip central directories, keyed by path.
+const regalZipCache = new Map();
+const REGAL_ZIP_CACHE_MAX = 50;
+
+async function openRegalZip(regalPath) {
+  const mtimeMs = fs.statSync(regalPath).mtimeMs;
+  const cached = regalZipCache.get(regalPath);
+  if (cached && cached.mtimeMs === mtimeMs) {
+    return cached.directory;
+  }
+  const directory = await unzipper.Open.file(regalPath);
+  if (regalZipCache.size >= REGAL_ZIP_CACHE_MAX) {
+    const oldestKey = regalZipCache.keys().next().value;
+    regalZipCache.delete(oldestKey);
+  }
+  regalZipCache.set(regalPath, { mtimeMs, directory });
+  return directory;
+}
+
+function evictRegalZip(regalPath) {
+  regalZipCache.delete(regalPath);
+}
 
 // Resolve a Regalpaket route param to its path. Sends an error response and
 // returns null if the name is invalid or the file doesn't exist.
@@ -847,12 +1253,17 @@ function findRegalpaket(fileName, res) {
   return regalPath;
 }
 
+// Per-file conversion lock to prevent concurrent conversions of the same file
+const activeConversions = new Set();
+
 // Convert PDF to Regalpaket
 app.post('/api/regalpaket/convert/:fileName', requireAuth, async (req, res) => {
   let tempDir = null;
   let tempArchive = null;
+  let fileName = null;
+  let lockAcquired = false;
   try {
-    const { fileName } = req.params;
+    fileName = req.params.fileName;
 
     if (!fileName.toLowerCase().endsWith('.pdf')) {
       return res.status(400).json({ error: 'Only PDF files can be converted' });
@@ -866,11 +1277,17 @@ app.post('/api/regalpaket/convert/:fileName', requireAuth, async (req, res) => {
       return res.status(404).json({ error: 'PDF file not found' });
     }
 
+    if (activeConversions.has(fileName)) {
+      return res.status(409).json({ error: 'Conversion already in progress for this file' });
+    }
+    activeConversions.add(fileName);
+    lockAcquired = true;
+
     // Dynamic import for ES module
     const { pdf } = await import('pdf-to-img');
 
-    const baseName = fileName.replace(/\.pdf$/i, '');
-    const regalName = `${baseName}.regal`;
+    const baseName = fileName.replace(/\.pdf$/i, "");
+    const regalName = fileName.replace(/\.pdf$/i, ".regal");
     const regalPath = resolveLibraryFile(regalName);
 
     // Re-converting replaces the archive; keep any annotations stored inside the old one
@@ -911,7 +1328,7 @@ app.post('/api/regalpaket/convert/:fileName', requireAuth, async (req, res) => {
 
     // Build the .regal archive (zip) under a temp name and rename it into
     // place, so an interrupted conversion never leaves a half-written file
-    tempArchive = `${tempDir}.zip`;
+    tempArchive = path.join(path.dirname(regalPath), `.temp-${Date.now()}-${Math.random().toString(36).slice(2)}.regal`);
     const output = fs.createWriteStream(tempArchive);
     const archive = archiver('zip', { zlib: { level: 5 } });
 
@@ -927,6 +1344,7 @@ app.post('/api/regalpaket/convert/:fileName', requireAuth, async (req, res) => {
 
     fs.renameSync(tempArchive, regalPath);
     tempArchive = null;
+    evictRegalZip(regalPath);
 
     // Annotations are kept in annotations.json; record that this archive has none to import
     await importRegalAnnotations(regalName);
@@ -949,6 +1367,7 @@ app.post('/api/regalpaket/convert/:fileName', requireAuth, async (req, res) => {
     console.error('Conversion error:', err);
     res.status(500).json({ error: err.message });
   } finally {
+    if (lockAcquired) activeConversions.delete(fileName);
     if (tempDir) {
       fs.rmSync(tempDir, { recursive: true, force: true });
     }
@@ -964,7 +1383,7 @@ app.get('/api/regalpaket/:fileName/manifest', requireAuth, async (req, res) => {
     const regalPath = findRegalpaket(req.params.fileName, res);
     if (!regalPath) return;
 
-    const directory = await unzipper.Open.file(regalPath);
+    const directory = await openRegalZip(regalPath);
     const manifestFile = directory.files.find(f => f.path === 'manifest.json');
 
     if (!manifestFile) {
@@ -991,7 +1410,7 @@ app.get('/api/regalpaket/:fileName/page/:pageNum', requireAuth, async (req, res)
       return res.status(400).json({ error: 'Invalid page number' });
     }
 
-    const directory = await unzipper.Open.file(regalPath);
+    const directory = await openRegalZip(regalPath);
     const pageFile = directory.files.find(f => f.path === `pages/page-${pageNum}.png`);
 
     if (!pageFile) {
@@ -1105,6 +1524,19 @@ app.get('/library/:fileName', requireAuth, (req, res) => {
   }
 });
 
+// JSON error handler for errors thrown by body parsing and multer
+app.use((err, req, res, next) => {
+  if (res.headersSent) return next(err)
+  if (err instanceof multer.MulterError || err.status === 400 || err.type === 'entity.parse.failed' || err.message?.includes('Only PDF') || err.message?.includes('Invalid file name')) {
+    return res.status(400).json({ error: err.message || 'Bad request' })
+  }
+  if (err.type === 'entity.too.large') {
+    return res.status(413).json({ error: 'Payload too large' })
+  }
+  console.error('Unhandled error:', err)
+  res.status(500).json({ error: 'Internal server error' })
+})
+
 // Serve static client files in production
 const CLIENT_BUILD_PATH = path.join(__dirname, '..', 'client', 'dist');
 if (fs.existsSync(CLIENT_BUILD_PATH)) {
@@ -1134,13 +1566,16 @@ async function applyInitialPassword() {
 }
 
 applyInitialPassword().then(() => {
-  app.listen(PORT, '0.0.0.0', () => {
-    console.log(`Server running on http://0.0.0.0:${PORT}`);
+  const server = app.listen(PORT, '0.0.0.0', () => {
+    const addr = server.address();
+    const boundPort = typeof addr === 'object' && addr ? addr.port : PORT;
+    console.log(`Server running on http://0.0.0.0:${boundPort}`);
     console.log(`Library path: ${LIBRARY_PATH}`);
     console.log(`Data path: ${DATA_PATH}`);
     initShelvesFile();
     initAnnotationsFile();
     initFavoritesFile();
+    initMetadataFile();
     cleanupTempFiles();
     importAllRegalAnnotations();
   });
