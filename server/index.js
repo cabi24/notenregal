@@ -25,6 +25,13 @@ const SHELVES_FILE = path.join(DATA_PATH, 'shelves.json');
 const ANNOTATIONS_FILE = path.join(DATA_PATH, 'annotations.json');
 const AUTH_FILE = path.join(DATA_PATH, 'auth.json');
 const FAVORITES_FILE = path.join(DATA_PATH, 'favorites.json');
+const METADATA_FILE = path.join(DATA_PATH, 'metadata.json');
+const METADATA_FIELDS = ['composer', 'year', 'genre', 'instrument', 'players', 'origin', 'comments'];
+
+// Metadata key derives from a file name (extension-less, lower cased)
+function getMetadataKey(fileName) {
+  return fileName.replace(/\.(pdf|regal)$/i, '').toLowerCase();
+}
 
 // Write to a temp file and rename over the target, so a crash mid-write
 // can't leave a truncated file behind
@@ -424,6 +431,22 @@ function writeAnnotations(data) {
   writeJsonAtomic(ANNOTATIONS_FILE, data);
 }
 
+// Initialize metadata.json if it doesn't exist
+function initMetadataFile() {
+  if (!fs.existsSync(METADATA_FILE)) {
+    fs.writeFileSync(METADATA_FILE, JSON.stringify({ metadata: {} }, null, 2));
+  }
+}
+
+function readMetadata() {
+  initMetadataFile();
+  return JSON.parse(fs.readFileSync(METADATA_FILE, 'utf8'));
+}
+
+function writeMetadata(data) {
+  writeJsonAtomic(METADATA_FILE, data);
+}
+
 // Save or clear one page's strokes for a PDF or Regalpaket
 function savePageAnnotations(fileName, pageNumber, strokes) {
   const data = readAnnotations();
@@ -473,6 +496,15 @@ function moveFileReferences(oldName, newName, { overwriteAnnotations = true } = 
       .map(f => f === oldName ? newName : f);
   }
   writeAnnotations(annotationsData);
+  // metadata.json: move key to the new name
+  const metadataData = readMetadata();
+  const oldKey = getMetadataKey(oldName);
+  const newKey = getMetadataKey(newName);
+  if (oldKey !== newKey && metadataData.metadata[oldKey]) {
+    metadataData.metadata[newKey] = metadataData.metadata[oldKey];
+    delete metadataData.metadata[oldKey];
+    writeMetadata(metadataData);
+  }
 }
 
 // Regalpakete made before annotations moved to annotations.json carry them
@@ -635,6 +667,19 @@ app.delete('/api/files/:fileName', requireAuth, (req, res) => {
 
     fs.unlinkSync(filePath);
     evictRegalZip(filePath);
+
+    // metadata.json: drop the key only if no sibling file remains on disk
+    const metaBase = fileName.slice(0, fileName.length - path.extname(fileName).length);
+    const siblingExt = path.extname(fileName).toLowerCase() === '.regal' ? '.pdf' : '.regal';
+    const siblingPath = resolveLibraryFile(metaBase + siblingExt);
+    if (!siblingPath || !fs.existsSync(siblingPath)) {
+      const metadataData = readMetadata();
+      const metaKey = getMetadataKey(fileName);
+      if (metadataData.metadata && metadataData.metadata[metaKey]) {
+        delete metadataData.metadata[metaKey];
+        writeMetadata(metadataData);
+      }
+    }
 
     // shelves.json: drop fileName from every shelf
     const shelvesData = readShelves();
@@ -958,6 +1003,50 @@ app.delete('/api/favorites/:fileName', requireAuth, (req, res) => {
     data.favorites = data.favorites.filter(f => f !== fileName);
     writeFavorites(data);
     res.json({ success: true, favorites: data.favorites });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+// Get all sheet metadata
+app.get('/api/metadata', requireAuth, (req, res) => {
+  try {
+    const data = readMetadata();
+    res.json(data);
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+// Save sheet metadata for a file
+app.put('/api/metadata/:fileName', requireAuth, (req, res) => {
+  try {
+    const { fileName } = req.params;
+    if (!isLibraryFileName(fileName)) {
+      return res.status(400).json({ error: 'Invalid file name' });
+    }
+    const filePath = resolveLibraryFile(fileName);
+    if (!fs.existsSync(filePath)) {
+      return res.status(404).json({ error: 'File not found' });
+    }
+    const cleaned = {};
+    for (const field of METADATA_FIELDS) {
+      const value = req.body[field];
+      if (typeof value !== 'string') continue;
+      const trimmed = value.trim();
+      if (!trimmed) continue;
+      const maxLen = field === 'comments' ? 2000 : 200;
+      cleaned[field] = trimmed.slice(0, maxLen);
+    }
+    const key = getMetadataKey(fileName);
+    const data = readMetadata();
+    if (Object.keys(cleaned).length === 0) {
+      delete data.metadata[key];
+    } else {
+      data.metadata[key] = cleaned;
+    }
+    writeMetadata(data);
+    res.json({ success: true, key, metadata: cleaned });
   } catch (err) {
     res.status(500).json({ error: err.message });
   }
@@ -1329,6 +1418,7 @@ applyInitialPassword().then(() => {
     initShelvesFile();
     initAnnotationsFile();
     initFavoritesFile();
+    initMetadataFile();
     cleanupTempFiles();
     importAllRegalAnnotations();
   });

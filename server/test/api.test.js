@@ -336,3 +336,98 @@ test("TRUST_PROXY=1: rate limit keyed on X-Forwarded-For", async (t) => {
   const resNew = await bad("10.0.0.2");
   assert.equal(resNew.status, 401);
 });
+
+
+test("metadata: put/get, validation, rename sync, pair-delete retention, and cleanup", async (t) => {
+  const { baseUrl, libraryDir } = await startTestServer(t);
+  const session = await setupAndLogin(baseUrl);
+
+  let res = await fetch(baseUrl + "/api/metadata", { headers: { cookie: session } });
+  assert.equal(res.status, 200);
+  assert.deepEqual(await res.json(), { metadata: {} });
+
+  res = await fetch(baseUrl + "/api/metadata/bad.txt", {
+    method: "PUT",
+    headers: jsonHeaders(session),
+    body: JSON.stringify({ composer: "X" }),
+  });
+  assert.equal(res.status, 400);
+
+  res = await fetch(baseUrl + "/api/metadata/Missing.pdf", {
+    method: "PUT",
+    headers: jsonHeaders(session),
+    body: JSON.stringify({ composer: "X" }),
+  });
+  assert.equal(res.status, 404);
+
+  fs.writeFileSync(path.join(libraryDir, "Sonata.pdf"), "%PDF-1.4\nsonata");
+  fs.writeFileSync(path.join(libraryDir, "Sonata.regal"), "fake");
+
+  const comments = "x".repeat(2500);
+  res = await fetch(baseUrl + "/api/metadata/Sonata.pdf", {
+    method: "PUT",
+    headers: jsonHeaders(session),
+    body: JSON.stringify({
+      composer: "  Beethoven  ",
+      year: "1801",
+      genre: "Classical",
+      instrument: "Piano",
+      players: "Solo",
+      origin: "Op. 27",
+      comments,
+    }),
+  });
+  assert.equal(res.status, 200);
+  const body = await res.json();
+  assert.equal(body.success, true);
+  assert.equal(body.key, "sonata");
+  assert.equal(body.metadata.composer, "Beethoven");
+  assert.equal(body.metadata.comments.length, 2000);
+
+  res = await fetch(baseUrl + "/api/metadata", { headers: { cookie: session } });
+  let data = await res.json();
+  assert.deepEqual(data.metadata.sonata, body.metadata);
+
+  res = await fetch(baseUrl + "/api/files/Sonata.regal/rename", {
+    method: "PUT",
+    headers: jsonHeaders(session),
+    body: JSON.stringify({ newName: "Moonlight", renamePair: true }),
+  });
+  assert.equal(res.status, 200);
+
+  res = await fetch(baseUrl + "/api/metadata", { headers: { cookie: session } });
+  data = await res.json();
+  assert.ok(data.metadata.moonlight);
+  assert.ok(!data.metadata.sonata);
+
+  res = await fetch(baseUrl + "/api/files/Moonlight.pdf", { method: "DELETE", headers: { cookie: session } });
+  assert.equal(res.status, 200);
+  res = await fetch(baseUrl + "/api/metadata", { headers: { cookie: session } });
+  data = await res.json();
+  assert.ok(data.metadata.moonlight);
+
+  res = await fetch(baseUrl + "/api/files/Moonlight.regal", { method: "DELETE", headers: { cookie: session } });
+  assert.equal(res.status, 200);
+  res = await fetch(baseUrl + "/api/metadata", { headers: { cookie: session } });
+  data = await res.json();
+  assert.ok(!data.metadata.moonlight);
+
+  fs.writeFileSync(path.join(libraryDir, "ClearMe.pdf"), "%PDF-1.4\nclear");
+  res = await fetch(baseUrl + "/api/metadata/ClearMe.pdf", {
+    method: "PUT",
+    headers: jsonHeaders(session),
+    body: JSON.stringify({ composer: "Bach" }),
+  });
+  assert.equal(res.status, 200);
+
+  res = await fetch(baseUrl + "/api/metadata/ClearMe.pdf", {
+    method: "PUT",
+    headers: jsonHeaders(session),
+    body: JSON.stringify({ composer: "   " }),
+  });
+  assert.equal(res.status, 200);
+
+  res = await fetch(baseUrl + "/api/metadata", { headers: { cookie: session } });
+  data = await res.json();
+  assert.ok(!data.metadata.clearme);
+});
