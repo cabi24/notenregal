@@ -6,7 +6,9 @@ import Bookshelf from './components/Bookshelf'
 import PdfViewer from './components/PdfViewer'
 import RegalpaketViewer from './components/RegalpaketViewer'
 import UploadButton from './components/UploadButton'
+import MetadataModal from './components/MetadataModal'
 import './styles/ui-additions.css'
+import './styles/metadata.css'
 
 async function readErrorMessage(res, fallback) {
   try {
@@ -18,6 +20,13 @@ async function readErrorMessage(res, fallback) {
 
 function stemOf(name) {
   return name.replace(/\.(pdf|regal)$/i, '').toLowerCase()
+}
+
+const getMetadataKey = (name) => {
+  const l = name.toLowerCase()
+  if (l.endsWith('.pdf')) return l.slice(0, l.length - 4)
+  if (l.endsWith('.regal')) return l.slice(0, l.length - 6)
+  return l
 }
 
 function groupFiles(files) {
@@ -77,6 +86,11 @@ function App() {
   const [sortBy, setSortBy] = useState('name') // 'name', 'date', 'type'
   const [viewMode, setViewMode] = useState('grid') // 'grid' or 'list'
   const [errorMessage, setErrorMessage] = useState(null)
+  const [metadata, setMetadata] = useState({})
+  const [filterComposer, setFilterComposer] = useState('')
+  const [filterGenre, setFilterGenre] = useState('')
+  const [filterInstrument, setFilterInstrument] = useState('')
+  const [editingMetadataFile, setEditingMetadataFile] = useState(null)
 
   useEffect(() => {
     if (isAuthenticated) {
@@ -84,6 +98,7 @@ function App() {
       fetchShelves()
       fetchAnnotatedFiles()
       fetchFavorites()
+      fetchMetadata()
     }
   }, [isAuthenticated])
 
@@ -181,6 +196,52 @@ function App() {
       setShelves(Array.isArray(data) ? data : [])
     } catch (err) {
       setErrorMessage(err.message || 'Failed to load shelves')
+    }
+  }
+
+  const fetchMetadata = async () => {
+    try {
+      const res = await authFetch('/api/metadata')
+      if (!res.ok) {
+        setErrorMessage(await readErrorMessage(res, 'Failed to load metadata'))
+        return
+      }
+      const data = await res.json()
+      setMetadata(data && data.metadata ? data.metadata : (data && typeof data === 'object' && !Array.isArray(data) ? data : {}))
+    } catch (err) {
+      console.error('Failed to fetch metadata:', err)
+    }
+  }
+
+  const saveMetadata = async (fileName, values) => {
+    try {
+      const res = await authFetch('/api/metadata/' + encodeURIComponent(fileName), {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(values)
+      })
+      const data = await res.json().catch(() => null)
+      if (!res.ok) {
+        const err = (data && data.error) || 'Failed to save metadata'
+        setErrorMessage(err)
+        return { success: false, error: err }
+      }
+      const key = (data && data.key) || getMetadataKey(fileName)
+      const meta = data && data.metadata
+      setMetadata(prev => {
+        const next = { ...prev }
+        if (!meta || typeof meta !== 'object' || Object.keys(meta).length === 0) {
+          delete next[key]
+        } else {
+          next[key] = meta
+        }
+        return next
+      })
+      return { success: true }
+    } catch (err) {
+      const message = err.message || 'Failed to save metadata'
+      setErrorMessage(message)
+      return { success: false, error: message }
     }
   }
 
@@ -315,6 +376,7 @@ function App() {
       await fetchShelves()
       await fetchFavorites()
       await fetchAnnotatedFiles()
+      await fetchMetadata()
       return { success: true }
     } catch (err) {
       const message = err.message || 'Failed to rename'
@@ -339,6 +401,7 @@ function App() {
     await fetchShelves()
     await fetchFavorites()
     await fetchAnnotatedFiles()
+    await fetchMetadata()
   }
 
   const onConvertToRegal = async () => {
@@ -369,7 +432,42 @@ function App() {
     }
   }
 
-  const groupedFiles = useMemo(() => groupFiles(files), [files])
+  const groupedFiles = useMemo(() => {
+    return groupFiles(files).map(e => ({ ...e, metadata: metadata[getMetadataKey(e.name)] || null }))
+  }, [files, metadata])
+
+  const composers = useMemo(() => {
+    const set = new Set()
+    for (const e of groupedFiles) {
+      const c = e.metadata && e.metadata.composer
+      if (c) set.add(c)
+    }
+    return [...set].sort((a, b) => a.localeCompare(b))
+  }, [groupedFiles])
+
+  const genres = useMemo(() => {
+    const set = new Set()
+    for (const e of groupedFiles) {
+      const g = e.metadata && e.metadata.genre
+      if (g) set.add(g)
+    }
+    return [...set].sort((a, b) => a.localeCompare(b))
+  }, [groupedFiles])
+
+  const instruments = useMemo(() => {
+    const set = new Set()
+    for (const e of groupedFiles) {
+      const i = e.metadata && e.metadata.instrument
+      if (i) set.add(i)
+    }
+    return [...set].sort((a, b) => a.localeCompare(b))
+  }, [groupedFiles])
+
+  const hasAnyMetadata = groupedFiles.some(e => {
+    const m = e.metadata
+    return m && (m.composer || m.genre || m.instrument)
+  })
+  const anyFilterActive = !!(filterComposer || filterGenre || filterInstrument)
 
   const getDisplayedFiles = () => {
     let filtered = groupedFiles
@@ -391,9 +489,29 @@ function App() {
     // Apply search filter
     if (searchQuery.trim()) {
       const query = searchQuery.toLowerCase().trim()
-      filtered = filtered.filter(e =>
-        e.memberNames.some(n => n.toLowerCase().includes(query))
-      )
+      filtered = filtered.filter(e => {
+        if (e.memberNames.some(n => n.toLowerCase().includes(query))) return true
+        const m = e.metadata
+        if (!m) return false
+        return ['composer', 'year', 'genre', 'instrument', 'players', 'origin', 'comments'].some(k => {
+          const v = m[k]
+          return v !== undefined && v !== null && String(v).toLowerCase().includes(query)
+        })
+      })
+    }
+
+    // Apply metadata filters
+    if (filterComposer) {
+      const fc = filterComposer.toLowerCase()
+      filtered = filtered.filter(e => (e.metadata && e.metadata.composer ? String(e.metadata.composer).toLowerCase() : '') === fc)
+    }
+    if (filterGenre) {
+      const fg = filterGenre.toLowerCase()
+      filtered = filtered.filter(e => (e.metadata && e.metadata.genre ? String(e.metadata.genre).toLowerCase() : '') === fg)
+    }
+    if (filterInstrument) {
+      const fi = filterInstrument.toLowerCase()
+      filtered = filtered.filter(e => (e.metadata && e.metadata.instrument ? String(e.metadata.instrument).toLowerCase() : '') === fi)
     }
 
     // Apply sorting
@@ -415,6 +533,12 @@ function App() {
     })
 
     return filtered
+  }
+
+  const clearMetadataFilters = () => {
+    setFilterComposer('')
+    setFilterGenre('')
+    setFilterInstrument('')
   }
 
   // Show loading spinner while checking auth
@@ -491,6 +615,48 @@ function App() {
           </div>
           <UploadButton onUpload={uploadFile} uploading={uploading} />
         </div>
+        {(hasAnyMetadata || anyFilterActive) && (
+          <div className="metadata-filter-bar">
+            <label className="metadata-filter-group">
+              <span className="metadata-filter-label">Composer</span>
+              <select
+                className="metadata-filter-select"
+                value={filterComposer}
+                onChange={(e) => setFilterComposer(e.target.value)}
+              >
+                <option value="">All Composers</option>
+                {composers.map(c => <option key={c} value={c}>{c}</option>)}
+              </select>
+            </label>
+            <label className="metadata-filter-group">
+              <span className="metadata-filter-label">Genre</span>
+              <select
+                className="metadata-filter-select"
+                value={filterGenre}
+                onChange={(e) => setFilterGenre(e.target.value)}
+              >
+                <option value="">All Genres</option>
+                {genres.map(g => <option key={g} value={g}>{g}</option>)}
+              </select>
+            </label>
+            <label className="metadata-filter-group">
+              <span className="metadata-filter-label">Instrument</span>
+              <select
+                className="metadata-filter-select"
+                value={filterInstrument}
+                onChange={(e) => setFilterInstrument(e.target.value)}
+              >
+                <option value="">All Instruments</option>
+                {instruments.map(i => <option key={i} value={i}>{i}</option>)}
+              </select>
+            </label>
+            {anyFilterActive && (
+              <button className="metadata-clear-filters-btn" onClick={clearMetadataFilters}>
+                Clear filters
+              </button>
+            )}
+          </div>
+        )}
         <Bookshelf
           files={getDisplayedFiles()}
           shelves={shelves}
@@ -504,8 +670,17 @@ function App() {
           favorites={favorites}
           onToggleFavorite={toggleFavorite}
           viewMode={viewMode}
+          onEditMetadata={(file) => setEditingMetadataFile(file)}
         />
       </main>
+      {editingMetadataFile && (
+        <MetadataModal
+          file={editingMetadataFile}
+          initialMetadata={metadata[getMetadataKey(editingMetadataFile.name)] || {}}
+          onSave={saveMetadata}
+          onClose={() => setEditingMetadataFile(null)}
+        />
+      )}
       {viewingPdf && (
         viewingPdf.type === 'regal' ? (
           <RegalpaketViewer

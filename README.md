@@ -12,6 +12,7 @@ A self-hosted sheet music library. Point it at a folder of PDFs to browse, read 
 - Convert a PDF to a **Regalpaket**: pages pre-rendered as images for instant page turns, with a two-page spread view
 - Annotate Regalpakete with a pen, highlighter, eraser and stamps (fermata, breath mark, accent, staccato, check, X, star, circle), including in two-page spread view
 - Organize music into shelves and favorites; search, sort by name, date or type, and switch between grid and list view
+- Edit per-piece metadata (composer, year, genre, instrument, players, origin, comments) and filter or search the library by it
 - Upload and rename files from the browser, download original PDFs, and delete files (Regalpaket only, or both Regalpaket and PDF)
 - One entry per piece in the library: a PDF made into a Regalpaket stays as a single entry, with a right-click option to open the original PDF
 - Password login; change the password or log out from the sidebar
@@ -58,13 +59,15 @@ An Unraid template is in [`unraid/notenregal.xml`](unraid/notenregal.xml).
 |---|---|---|
 | `PORT` | `3001` | Port the server listens on |
 | `LIBRARY_PATH` | `/library` | Folder containing your PDFs and Regalpakete |
-| `DATA_PATH` | `/data` | Folder for the password hash, sessions, shelves, favorites and annotations |
+| `DATA_PATH` | `/data` | Folder for the password hash, sessions, shelves, favorites, annotations and metadata |
 | `NOTENREGAL_PASSWORD` | unset | Initial password, at least 8 characters. Only used while no password exists; after that, change it in the app |
 | `TRUST_PROXY` | unset | Set to `1` or `true` when behind a reverse proxy, so login rate-limiting uses the client IP instead of the proxy IP |
 
 ## Usage
 
 **Adding music.** Upload PDFs with **+ Upload PDF**, or copy them into the library folder and reload the page. Only files directly in the folder are listed, not files in subfolders.
+
+**Metadata.** Right-click a piece and choose **Edit Details…** to add or edit its metadata (composer, year, genre, instrument, players, origin, comments). Use the filter dropdowns (composer, genre, instrument) and the search bar to find pieces by composer, genre or instrument.
 
 **Shelves and favorites.** Create shelves in the sidebar. Right-click a piece to rename it, mark it as a favorite, download the PDF, or add it to a shelf. Pieces made into a Regalpaket also offer a right-click option to open the original PDF.
 

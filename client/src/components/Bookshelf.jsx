@@ -1,6 +1,6 @@
 import { useState } from 'react'
 
-function Bookshelf({ files, shelves, activeShelf, onOpenPdf, onAddToShelf, onRemoveFromShelf, onRenameFile, onDeleteFiles, annotatedFiles = [], favorites = [], onToggleFavorite, viewMode = 'grid' }) {
+function Bookshelf({ files, shelves, activeShelf, onOpenPdf, onAddToShelf, onRemoveFromShelf, onRenameFile, onDeleteFiles, annotatedFiles = [], favorites = [], onToggleFavorite, viewMode = 'grid', onEditMetadata }) {
   const [contextMenu, setContextMenu] = useState(null)
   const [renameModal, setRenameModal] = useState(null)
   const [renameValue, setRenameValue] = useState('')
@@ -25,6 +25,21 @@ function Bookshelf({ files, shelves, activeShelf, onOpenPdf, onAddToShelf, onRem
   const entryAnnotations = (entry) => memberNames(entry).some(n => annotatedFiles.includes(n))
   const entryFavorite = (entry) => memberNames(entry).some(n => favorites.includes(n))
   const entryOnShelf = (shelf, entry) => memberNames(entry).some(n => (shelf.files || []).includes(n))
+
+  const metadataLine = (file) => {
+    const m = file && file.metadata
+    if (!m) return null
+    const parts = ['composer', 'year', 'instrument', 'genre']
+      .map(k => m[k])
+      .filter(v => v !== undefined && v !== null && String(v).trim() !== '')
+      .map(String)
+    return parts.length ? parts.join(' · ') : null
+  }
+
+  const handleEditMetadataClick = () => {
+    if (onEditMetadata) onEditMetadata(contextMenu.file)
+    closeContextMenu()
+  }
 
   const isUserShelf = shelves.some(s => s.id === activeShelf)
 
@@ -122,6 +137,7 @@ function Bookshelf({ files, shelves, activeShelf, onOpenPdf, onAddToShelf, onRem
                 >
                   <div className="list-item-icon">🎼</div>
                   <span className="list-item-title">{getDisplayName(file)}</span>
+                  {metadataLine(file) && <span className="list-item-metadata">{metadataLine(file)}</span>}
                   <div className="list-item-badges">
                     {isFav && <span className="list-badge list-badge-favorite" title="Favorite">★</span>}
                     {isRegalpaket && <span className="list-badge list-badge-regal" title="Regalpaket">R</span>}
@@ -170,6 +186,7 @@ function Bookshelf({ files, shelves, activeShelf, onOpenPdf, onAddToShelf, onRem
                       )}
                     </div>
                     <span className="book-title">{getDisplayName(file)}</span>
+                    {metadataLine(file) && <span className="book-metadata-line">{metadataLine(file)}</span>}
                   </div>
                 )
               })
@@ -190,6 +207,12 @@ function Bookshelf({ files, shelves, activeShelf, onOpenPdf, onAddToShelf, onRem
             onClick={handleRenameClick}
           >
             Rename
+          </button>
+          <button
+            className="context-menu-item"
+            onClick={handleEditMetadataClick}
+          >
+            Edit Details…
           </button>
           <button
             className="context-menu-item context-menu-favorite"
