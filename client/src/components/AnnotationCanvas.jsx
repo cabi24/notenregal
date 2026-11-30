@@ -1,5 +1,8 @@
 import { useRef, useEffect, useState, useCallback, forwardRef, useImperativeHandle } from 'react'
-import { STAMPS } from './AnnotationToolbar'
+import { drawStrokes, normalizePoint, normalizeLineWidth, normalizeStamp } from '../utils/annotations'
+
+// Stable empty array — avoids retriggering the sync effect on every render
+const EMPTY_STROKES = []
 
 const AnnotationCanvas = forwardRef(({
   width,
@@ -9,7 +12,7 @@ const AnnotationCanvas = forwardRef(({
   lineWidth,
   stamp,
   enabled,
-  initialStrokes = [],
+  initialStrokes = EMPTY_STROKES,
   onStrokesChange
 }, ref) => {
   const canvasRef = useRef(null)
@@ -19,6 +22,12 @@ const AnnotationCanvas = forwardRef(({
   const currentStrokeRef = useRef(null)
   const lastPointRef = useRef(null)
   const isInitializedRef = useRef(false)
+
+  // Keep strokes in sync when the initial strokes change (e.g. switching pages
+  // without remounting). The `key` prop keeps working as a remount fallback.
+  useEffect(() => {
+    setStrokes(prev => (prev === initialStrokes ? prev : initialStrokes))
+  }, [initialStrokes])
 
   // Expose methods to parent
   useImperativeHandle(ref, () => ({
@@ -49,14 +58,14 @@ const AnnotationCanvas = forwardRef(({
     canvas.style.height = `${height}px`
 
     const ctx = canvas.getContext('2d')
-    ctx.scale(dpr, dpr)
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0)
     ctx.lineCap = 'round'
     ctx.lineJoin = 'round'
     contextRef.current = ctx
     isInitializedRef.current = true
 
     // Draw initial strokes
-    redrawStrokes(ctx, strokes, width, height)
+    drawStrokes(ctx, strokes, width, height)
   }, []) // Only run once on mount
 
   // Handle dimension changes
@@ -77,63 +86,15 @@ const AnnotationCanvas = forwardRef(({
       canvas.height = height * dpr
       canvas.style.width = `${width}px`
       canvas.style.height = `${height}px`
-      ctx.scale(dpr, dpr)
-      ctx.lineCap = 'round'
-      ctx.lineJoin = 'round'
     }
 
-    redrawStrokes(ctx, strokes, width, height)
+    // Always reset the transform cleanly before drawing (never cumulative scale)
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0)
+    ctx.lineCap = 'round'
+    ctx.lineJoin = 'round'
+
+    drawStrokes(ctx, strokes, width, height)
   }, [width, height, strokes])
-
-  const redrawStrokes = (ctx, strokeList, w, h) => {
-    if (!ctx) return
-    ctx.clearRect(0, 0, w, h)
-
-    strokeList.forEach(stroke => {
-      // Handle stamps
-      if (stroke.tool === 'stamp') {
-        const stampData = STAMPS.find(s => s.id === stroke.stampId)
-        if (!stampData) return
-        ctx.globalCompositeOperation = 'source-over'
-        ctx.globalAlpha = 1
-        ctx.fillStyle = stroke.color
-        ctx.font = `${stroke.size || 24}px serif`
-        ctx.textAlign = 'center'
-        ctx.textBaseline = 'middle'
-        ctx.fillText(stampData.symbol, stroke.x, stroke.y)
-        return
-      }
-
-      if (!stroke.points || stroke.points.length < 2) return
-
-      if (stroke.tool === 'eraser') {
-        ctx.globalCompositeOperation = 'destination-out'
-        ctx.globalAlpha = 1
-        ctx.strokeStyle = 'rgba(0,0,0,1)'
-      } else {
-        ctx.globalCompositeOperation = stroke.tool === 'highlighter' ? 'multiply' : 'source-over'
-        ctx.globalAlpha = stroke.tool === 'highlighter' ? 0.35 : 1
-        ctx.strokeStyle = stroke.color
-      }
-
-      ctx.lineWidth = stroke.lineWidth
-      ctx.beginPath()
-      ctx.moveTo(stroke.points[0].x, stroke.points[0].y)
-
-      for (let i = 1; i < stroke.points.length - 1; i++) {
-        const xc = (stroke.points[i].x + stroke.points[i + 1].x) / 2
-        const yc = (stroke.points[i].y + stroke.points[i + 1].y) / 2
-        ctx.quadraticCurveTo(stroke.points[i].x, stroke.points[i].y, xc, yc)
-      }
-
-      const last = stroke.points[stroke.points.length - 1]
-      ctx.lineTo(last.x, last.y)
-      ctx.stroke()
-    })
-
-    ctx.globalAlpha = 1
-    ctx.globalCompositeOperation = 'source-over'
-  }
 
   const getPointerPos = useCallback((e) => {
     const canvas = canvasRef.current
@@ -158,13 +119,15 @@ const AnnotationCanvas = forwardRef(({
 
     // Handle stamp placement (single click)
     if (tool === 'stamp') {
+      const normalized = normalizeStamp(pos.x, pos.y, 28, width, height)
       const stampStroke = {
         tool: 'stamp',
         stampId: stamp,
         color: '#1a1a1a',
-        x: pos.x,
-        y: pos.y,
-        size: 28
+        coordSpace: 'normalized',
+        x: normalized.x,
+        y: normalized.y,
+        size: normalized.size
       }
       setStrokes(prev => {
         const newStrokes = [...prev, stampStroke]
@@ -174,15 +137,18 @@ const AnnotationCanvas = forwardRef(({
       return
     }
 
+    const rawLineWidth = tool === 'highlighter' ? lineWidth * 3 : (tool === 'eraser' ? lineWidth * 4 : lineWidth)
+    const normalizedPoint = normalizePoint(pos.x, pos.y, width, height)
     currentStrokeRef.current = {
       tool,
       color: tool === 'eraser' ? '#000000' : color,
-      lineWidth: tool === 'highlighter' ? lineWidth * 3 : (tool === 'eraser' ? lineWidth * 4 : lineWidth),
-      points: [pos]
+      coordSpace: 'normalized',
+      lineWidth: normalizeLineWidth(rawLineWidth, width),
+      points: [normalizedPoint]
     }
     lastPointRef.current = pos
     setIsDrawing(true)
-  }, [enabled, tool, color, lineWidth, stamp, getPointerPos, onStrokesChange])
+  }, [enabled, tool, color, lineWidth, stamp, width, height, getPointerPos, onStrokesChange])
 
   const draw = useCallback((e) => {
     if (!isDrawing || !enabled || !currentStrokeRef.current) return
@@ -193,19 +159,22 @@ const AnnotationCanvas = forwardRef(({
     const ctx = contextRef.current
     if (!ctx) return
 
-    currentStrokeRef.current.points.push(pos)
+    // Store normalized points while drawing
+    currentStrokeRef.current.points.push(normalizePoint(pos.x, pos.y, width, height))
 
-    if (currentStrokeRef.current.tool === 'eraser') {
+    // Live rendering on the canvas is always in CSS pixels
+    const normalized = currentStrokeRef.current
+    if (normalized.tool === 'eraser') {
       ctx.globalCompositeOperation = 'destination-out'
       ctx.globalAlpha = 1
       ctx.strokeStyle = 'rgba(0,0,0,1)'
     } else {
-      ctx.globalCompositeOperation = currentStrokeRef.current.tool === 'highlighter' ? 'multiply' : 'source-over'
-      ctx.globalAlpha = currentStrokeRef.current.tool === 'highlighter' ? 0.35 : 1
-      ctx.strokeStyle = currentStrokeRef.current.color
+      ctx.globalCompositeOperation = normalized.tool === 'highlighter' ? 'multiply' : 'source-over'
+      ctx.globalAlpha = normalized.tool === 'highlighter' ? 0.35 : 1
+      ctx.strokeStyle = normalized.color
     }
 
-    ctx.lineWidth = currentStrokeRef.current.lineWidth
+    ctx.lineWidth = normalized.lineWidth * width
     ctx.beginPath()
     ctx.moveTo(lastPointRef.current.x, lastPointRef.current.y)
     ctx.lineTo(pos.x, pos.y)
@@ -215,7 +184,7 @@ const AnnotationCanvas = forwardRef(({
     ctx.globalCompositeOperation = 'source-over'
 
     lastPointRef.current = pos
-  }, [isDrawing, enabled, getPointerPos])
+  }, [isDrawing, enabled, width, height, getPointerPos])
 
   const stopDrawing = useCallback((e) => {
     if (!isDrawing || !currentStrokeRef.current) return
