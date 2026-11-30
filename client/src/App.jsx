@@ -90,6 +90,7 @@ function App() {
   const [filterComposer, setFilterComposer] = useState('')
   const [filterGenre, setFilterGenre] = useState('')
   const [filterInstrument, setFilterInstrument] = useState('')
+  const [filterFolder, setFilterFolder] = useState('')
   const [editingMetadataFile, setEditingMetadataFile] = useState(null)
 
   useEffect(() => {
@@ -433,7 +434,7 @@ function App() {
   }
 
   const groupedFiles = useMemo(() => {
-    return groupFiles(files).map(e => ({ ...e, metadata: metadata[getMetadataKey(e.name)] || null }))
+    return groupFiles(files).map(e => ({ ...e, folder: e.folder || '', metadata: metadata[getMetadataKey(e.name)] || null }))
   }, [files, metadata])
 
   const composers = useMemo(() => {
@@ -463,11 +464,19 @@ function App() {
     return [...set].sort((a, b) => a.localeCompare(b))
   }, [groupedFiles])
 
+  const folders = useMemo(() => {
+    const set = new Set()
+    for (const e of groupedFiles) {
+      if (e.folder) set.add(e.folder)
+    }
+    return [...set].sort((a, b) => a.localeCompare(b))
+  }, [groupedFiles])
+
   const hasAnyMetadata = groupedFiles.some(e => {
     const m = e.metadata
     return m && (m.composer || m.genre || m.instrument)
   })
-  const anyFilterActive = !!(filterComposer || filterGenre || filterInstrument)
+  const anyFilterActive = !!(filterComposer || filterGenre || filterInstrument || filterFolder)
 
   const getDisplayedFiles = () => {
     let filtered = groupedFiles
@@ -514,6 +523,11 @@ function App() {
       filtered = filtered.filter(e => (e.metadata && e.metadata.instrument ? String(e.metadata.instrument).toLowerCase() : '') === fi)
     }
 
+    // Apply folder filter
+    if (filterFolder) {
+      filtered = filtered.filter(e => filterFolder === '__root__' ? !e.folder : e.folder === filterFolder)
+    }
+
     // Apply sorting
     filtered = [...filtered].sort((a, b) => {
       switch (sortBy) {
@@ -535,10 +549,27 @@ function App() {
     return filtered
   }
 
+  const organizeFile = async (entry) => {
+    if (!entry || !entry.name) return
+    try {
+      const res = await authFetch(`/api/files/${encodeURIComponent(entry.name)}/organize`, { method: 'POST' })
+      const data = await res.json().catch(() => null)
+      if (!res.ok) {
+        const err = (data && data.error) || 'Failed to organize file'
+        setErrorMessage(err)
+        return
+      }
+      await Promise.all([fetchFiles(), fetchShelves(), fetchFavorites(), fetchAnnotatedFiles(), fetchMetadata()])
+    } catch (err) {
+      setErrorMessage(err.message || 'Failed to organize file')
+    }
+  }
+
   const clearMetadataFilters = () => {
     setFilterComposer('')
     setFilterGenre('')
     setFilterInstrument('')
+    setFilterFolder('')
   }
 
   // Show loading spinner while checking auth
@@ -615,8 +646,22 @@ function App() {
           </div>
           <UploadButton onUpload={uploadFile} uploading={uploading} />
         </div>
-        {(hasAnyMetadata || anyFilterActive) && (
+        {(hasAnyMetadata || anyFilterActive || folders.length > 0) && (
           <div className="metadata-filter-bar">
+            {folders.length > 0 && (
+              <label className="metadata-filter-group">
+                <span className="metadata-filter-label">Folder</span>
+                <select
+                  className="metadata-filter-select"
+                  value={filterFolder}
+                  onChange={(e) => setFilterFolder(e.target.value)}
+                >
+                  <option value="">All Folders</option>
+                  <option value="__root__">(Root)</option>
+                  {folders.map(f => <option key={f} value={f}>{f}</option>)}
+                </select>
+              </label>
+            )}
             <label className="metadata-filter-group">
               <span className="metadata-filter-label">Composer</span>
               <select
@@ -671,6 +716,7 @@ function App() {
           onToggleFavorite={toggleFavorite}
           viewMode={viewMode}
           onEditMetadata={(file) => setEditingMetadataFile(file)}
+          onOrganizeFile={organizeFile}
         />
       </main>
       {editingMetadataFile && (

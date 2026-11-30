@@ -33,7 +33,7 @@ export default function MetadataModal({ file, initialMetadata = {}, onSave, onCl
     return () => window.removeEventListener("keydown", onKey);
   }, [onClose]);
 
-  const title = file && file.name ? file.name.replace(/\.(pdf|regal)$/i, "") : "";
+  const title = file && file.name ? file.name.split("/").pop().replace(/\.(pdf|regal)$/i, "") : "";
 
   const update = (key) => (e) => setForm((f) => ({ ...f, [key]: e.target.value }));
 

@@ -246,3 +246,29 @@
   color: var(--brass-dark);
   margin: 0 6px;
 }
+
+/* ---------------- Folder badge ---------------- */
+.book-folder-badge {
+  display: inline-block;
+  max-width: 150px;
+  padding: 2px 9px;
+  margin-right: 6px;
+  border: 1px solid var(--brass-dark);
+  border-radius: 999px;
+  background: rgba(10, 8, 5, 0.55);
+  color: var(--brass-gold, var(--brass-base));
+  font-family: var(--font-body);
+  font-size: 0.72rem;
+  font-weight: 600;
+  letter-spacing: 0.02em;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  vertical-align: middle;
+  box-shadow: inset 0 1px 0 rgba(212, 168, 75, 0.12);
+}
+
+.book-folder-badge:hover {
+  border-color: var(--brass-base);
+  color: var(--brass-gold, #d4a84b);
+}

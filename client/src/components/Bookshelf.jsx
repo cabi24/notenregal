@@ -1,6 +1,6 @@
 import { useState } from 'react'
 
-function Bookshelf({ files, shelves, activeShelf, onOpenPdf, onAddToShelf, onRemoveFromShelf, onRenameFile, onDeleteFiles, annotatedFiles = [], favorites = [], onToggleFavorite, viewMode = 'grid', onEditMetadata }) {
+function Bookshelf({ files, shelves, activeShelf, onOpenPdf, onAddToShelf, onRemoveFromShelf, onRenameFile, onDeleteFiles, annotatedFiles = [], favorites = [], onToggleFavorite, viewMode = 'grid', onEditMetadata, onOrganizeFile }) {
   const [contextMenu, setContextMenu] = useState(null)
   const [renameModal, setRenameModal] = useState(null)
   const [renameValue, setRenameValue] = useState('')
@@ -18,7 +18,7 @@ function Bookshelf({ files, shelves, activeShelf, onOpenPdf, onAddToShelf, onRem
 
   const closeContextMenu = () => setContextMenu(null)
 
-  const getDisplayName = (entry) => (entry.name || '').replace(/\.(pdf|regal)$/i, '')
+  const getDisplayName = (entry) => (entry.name || '').split('/').pop().replace(/\.(pdf|regal)$/i, '')
 
   const memberNames = (entry) => (entry && entry.memberNames) || [entry && entry.name].filter(Boolean)
 
@@ -137,6 +137,7 @@ function Bookshelf({ files, shelves, activeShelf, onOpenPdf, onAddToShelf, onRem
                 >
                   <div className="list-item-icon">🎼</div>
                   <span className="list-item-title">{getDisplayName(file)}</span>
+                  {file.folder && <span className="book-folder-badge" title={file.folder}>📁 {file.folder}</span>}
                   {metadataLine(file) && <span className="list-item-metadata">{metadataLine(file)}</span>}
                   <div className="list-item-badges">
                     {isFav && <span className="list-badge list-badge-favorite" title="Favorite">★</span>}
@@ -186,6 +187,7 @@ function Bookshelf({ files, shelves, activeShelf, onOpenPdf, onAddToShelf, onRem
                       )}
                     </div>
                     <span className="book-title">{getDisplayName(file)}</span>
+                    {file.folder && <span className="book-folder-badge" title={file.folder}>📁 {file.folder}</span>}
                     {metadataLine(file) && <span className="book-metadata-line">{metadataLine(file)}</span>}
                   </div>
                 )
@@ -214,6 +216,17 @@ function Bookshelf({ files, shelves, activeShelf, onOpenPdf, onAddToShelf, onRem
           >
             Edit Details…
           </button>
+          {onOrganizeFile && contextMenu.file.metadata?.composer && (
+            <button
+              className="context-menu-item"
+              onClick={() => {
+                onOrganizeFile(contextMenu.file)
+                closeContextMenu()
+              }}
+            >
+              Move to Composer Folder
+            </button>
+          )}
           <button
             className="context-menu-item context-menu-favorite"
             onClick={() => {

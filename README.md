@@ -65,9 +65,9 @@ An Unraid template is in [`unraid/notenregal.xml`](unraid/notenregal.xml).
 
 ## Usage
 
-**Adding music.** Upload PDFs with **+ Upload PDF**, or copy them into the library folder and reload the page. Only files directly in the folder are listed, not files in subfolders.
+**Adding music.** Upload PDFs with **+ Upload PDF**, or copy them into the library folder and reload the page. Files in subfolders inside the library folder are also listed, shown with a folder badge and filterable by folder.
 
-**Metadata.** Right-click a piece and choose **Edit Details…** to add or edit its metadata (composer, year, genre, instrument, players, origin, comments). Use the filter dropdowns (composer, genre, instrument) and the search bar to find pieces by composer, genre or instrument.
+**Metadata.** Right-click a piece and choose **Edit Details…** to add or edit its metadata (composer, year, genre, instrument, players, origin, comments). Use the filter dropdowns (composer, genre, instrument) and the search bar to find pieces by composer, genre or instrument. Once a piece has a Composer set, right-click → **Move to Composer Folder** moves the PDF (and its Regalpaket if present) into a subfolder named after the composer.
 
 **Shelves and favorites.** Create shelves in the sidebar. Right-click a piece to rename it, mark it as a favorite, download the PDF, or add it to a shelf. Pieces made into a Regalpaket also offer a right-click option to open the original PDF.
 

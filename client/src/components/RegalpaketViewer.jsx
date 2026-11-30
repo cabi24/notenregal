@@ -395,7 +395,7 @@ function RegalpaketViewer({ file, onClose, onAnnotationsChange }) {
         <div className="pdf-header">
           <h2 className="pdf-title">
             <span className="regal-badge">R</span>
-            {manifest?.name || file.name.replace(/\.regal$/i, '')}
+            {manifest?.name || file.name.split('/').pop().replace(/\.regal$/i, '')}
           </h2>
           <div className="pdf-controls">
             <button className="pdf-control-btn" onClick={zoomOut} title="Zoom out">-</button>

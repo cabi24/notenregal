@@ -177,7 +177,7 @@ function PdfViewer({ file, onClose, onConvertToRegal }) {
         onClick={(e) => e.stopPropagation()}
       >
         <div className="pdf-header">
-          <h2 className="pdf-title">{file.name.replace(/\.pdf$/i, '')}</h2>
+          <h2 className="pdf-title">{file.name.split('/').pop().replace(/\.pdf$/i, '')}</h2>
           <div className="pdf-controls">
             <button className="pdf-control-btn" onClick={zoomOut} title="Zoom out">-</button>
             <button
