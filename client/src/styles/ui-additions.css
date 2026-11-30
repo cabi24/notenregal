@@ -1,0 +1,350 @@
+/* ===========================================
+   UI ADDITIONS - Victorian theme
+   (Sidebar footer, error banner, modals,
+   danger context-menu item)
+   =========================================== */
+
+/* ---------------- Error banner ---------------- */
+.error-banner {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  background:
+    linear-gradient(180deg, rgba(0,0,0,0.25) 0%, rgba(0,0,0,0.1) 100%),
+    #3a1515;
+  border: 1px solid #cc6b5a;
+  border-left: 5px solid #cc6b5a;
+  border-radius: 8px;
+  padding: 12px 16px;
+  margin-bottom: 20px;
+  box-shadow:
+    0 4px 14px rgba(0,0,0,0.45),
+    inset 0 1px 0 rgba(255,255,255,0.05);
+  animation: error-banner-in 0.25s ease-out;
+}
+
+@keyframes error-banner-in {
+  from { opacity: 0; transform: translateY(-8px); }
+  to   { opacity: 1; transform: translateY(0); }
+}
+
+.error-banner-icon {
+  color: #e8a08a;
+  font-size: 1.2rem;
+  line-height: 1;
+  flex-shrink: 0;
+}
+
+.error-banner-text {
+  flex: 1;
+  color: #f0d0c8;
+  font-family: var(--font-body);
+  font-size: 1rem;
+  line-height: 1.4;
+}
+
+.error-banner-close {
+  background: none;
+  border: none;
+  color: #e8a08a;
+  font-size: 1.5rem;
+  line-height: 1;
+  cursor: pointer;
+  padding: 2px 8px;
+  border-radius: 4px;
+  transition: all 0.2s ease;
+}
+
+.error-banner-close:hover {
+  color: #fff;
+  background: rgba(255,255,255,0.1);
+}
+
+/* ---------------- Sidebar footer ---------------- */
+.sidebar-footer {
+  flex-shrink: 0;
+  border-top: 1px solid rgba(212, 168, 75, 0.22);
+  padding: 14px 15px 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  position: relative;
+  z-index: 1;
+}
+
+.sidebar-footer-btn {
+  width: 100%;
+  padding: 10px 12px;
+  background:
+    linear-gradient(180deg, rgba(255,255,255,0.04) 0%, rgba(0,0,0,0.12) 100%);
+  border: 1px solid rgba(212, 168, 75, 0.32);
+  border-radius: 6px;
+  color: var(--text-light);
+  font-family: var(--font-body);
+  font-size: 0.98rem;
+  cursor: pointer;
+  transition: all 0.2s ease;
+  text-align: center;
+}
+
+.sidebar-footer-btn:hover {
+  background: rgba(212, 168, 75, 0.12);
+  border-color: var(--brass-base);
+  color: var(--text-gold);
+  box-shadow: 0 0 10px rgba(212, 168, 75, 0.12);
+}
+
+.sidebar-footer-btn.sidebar-footer-logout {
+  border-color: rgba(204, 107, 90, 0.45);
+  color: #dc8f7d;
+}
+
+.sidebar-footer-btn.sidebar-footer-logout:hover {
+  background: rgba(204, 107, 90, 0.14);
+  border-color: #cc6b5a;
+  color: #f0a896;
+  box-shadow: 0 0 10px rgba(204, 107, 90, 0.15);
+}
+
+/* ---------------- Sidebar (change password) modal ---------------- */
+.sidebar-modal-overlay {
+  position: fixed;
+  top: 0;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  background: rgba(0, 0, 0, 0.72);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  z-index: 3000;
+}
+
+.sidebar-modal {
+  background:
+    linear-gradient(135deg, rgba(0,0,0,0.12) 0%, transparent 55%),
+    var(--leather-base);
+  border: 3px solid var(--brass-dark);
+  border-radius: 12px;
+  padding: 24px 28px;
+  min-width: 340px;
+  max-width: 90vw;
+  box-shadow:
+    0 6px 24px rgba(0,0,0,0.6),
+    inset 0 1px 0 rgba(255,255,255,0.05);
+}
+
+.sidebar-modal h3 {
+  font-family: var(--font-display);
+  font-size: 1.2rem;
+  color: var(--text-gold);
+  text-align: center;
+  margin-bottom: 18px;
+}
+
+.sidebar-modal-input {
+  width: 100%;
+  box-sizing: border-box;
+  padding: 11px 14px;
+  border: 2px solid var(--brass-dark);
+  border-radius: 8px;
+  background:
+    linear-gradient(180deg, rgba(0,0,0,0.2) 0%, rgba(0,0,0,0.1) 100%),
+    var(--mahogany-light);
+  color: var(--text-light);
+  font-family: var(--font-body);
+  font-size: 1rem;
+  margin-bottom: 10px;
+  box-shadow: inset 0 2px 4px rgba(0,0,0,0.3);
+}
+
+.sidebar-modal-input::placeholder {
+  color: var(--text-muted);
+  font-style: italic;
+}
+
+.sidebar-modal-input:focus {
+  outline: none;
+  border-color: var(--brass-base);
+  box-shadow:
+    inset 0 2px 4px rgba(0,0,0,0.3),
+    0 0 0 3px rgba(212, 168, 75, 0.2);
+}
+
+.sidebar-modal-error {
+  color: #e89a86;
+  font-size: 0.92rem;
+  margin-bottom: 10px;
+  text-align: center;
+}
+
+.sidebar-modal-success {
+  color: #a9cf9d;
+  font-size: 0.92rem;
+  margin-bottom: 10px;
+  text-align: center;
+}
+
+.sidebar-modal-buttons {
+  display: flex;
+  gap: 10px;
+  justify-content: flex-end;
+  margin-top: 6px;
+}
+
+.sidebar-modal-cancel,
+.sidebar-modal-submit {
+  padding: 10px 18px;
+  border: none;
+  border-radius: 6px;
+  font-family: var(--font-display);
+  font-size: 0.95rem;
+  cursor: pointer;
+  transition: all 0.2s ease;
+}
+
+.sidebar-modal-cancel {
+  background: rgba(255,255,255,0.1);
+  color: var(--text-muted);
+}
+
+.sidebar-modal-cancel:hover {
+  background: rgba(255,255,255,0.15);
+  color: var(--text-light);
+}
+
+.sidebar-modal-submit {
+  background:
+    linear-gradient(180deg, var(--brass-light) 0%, var(--brass-base) 50%, var(--brass-dark) 100%);
+  color: #1a0f0a;
+  text-shadow: 0 1px 0 rgba(255,255,255,0.3);
+  box-shadow:
+    inset 0 1px 0 rgba(255,255,255,0.4),
+    0 2px 8px rgba(0,0,0,0.3);
+}
+
+.sidebar-modal-submit:hover:not(:disabled) {
+  background:
+    linear-gradient(180deg, var(--brass-highlight) 0%, var(--brass-light) 50%, var(--brass-base) 100%);
+  transform: translateY(-1px);
+}
+
+.sidebar-modal-submit:disabled {
+  opacity: 0.6;
+  cursor: not-allowed;
+}
+
+/* ---------------- Confirmation modal (Delete) ---------------- */
+.confirm-modal-overlay {
+  position: fixed;
+  top: 0;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  background: rgba(0, 0, 0, 0.72);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  z-index: 2500;
+}
+
+.confirm-modal {
+  background:
+    linear-gradient(135deg, rgba(0,0,0,0.12) 0%, transparent 55%),
+    var(--leather-base);
+  border: 3px solid var(--brass-dark);
+  border-radius: 12px;
+  padding: 24px 26px;
+  min-width: 340px;
+  max-width: 90vw;
+  box-shadow:
+    0 6px 24px rgba(0,0,0,0.6),
+    inset 0 1px 0 rgba(255,255,255,0.05);
+  text-align: center;
+}
+
+.confirm-modal h3 {
+  font-family: var(--font-display);
+  font-size: 1.2rem;
+  color: var(--text-gold);
+  margin-bottom: 14px;
+}
+
+.confirm-modal-message {
+  color: var(--text-light);
+  font-size: 0.98rem;
+  line-height: 1.55;
+  margin-bottom: 20px;
+}
+
+.confirm-modal-message strong {
+  color: var(--brass-light);
+  font-family: var(--font-body);
+}
+
+.confirm-buttons {
+  display: flex;
+  gap: 10px;
+  justify-content: center;
+  flex-wrap: wrap;
+}
+
+.confirm-btn {
+  padding: 10px 18px;
+  border: none;
+  border-radius: 6px;
+  font-family: var(--font-display);
+  font-size: 0.9rem;
+  cursor: pointer;
+  transition: all 0.2s ease;
+}
+
+.confirm-btn-cancel {
+  background: rgba(255,255,255,0.1);
+  color: var(--text-muted);
+}
+
+.confirm-btn-cancel:hover {
+  background: rgba(255,255,255,0.15);
+  color: var(--text-light);
+}
+
+.confirm-btn-danger {
+  background:
+    linear-gradient(180deg, #b8533f 0%, #8a3a2c 100%);
+  color: #fff2ec;
+  text-shadow: 0 1px 0 rgba(0,0,0,0.4);
+  box-shadow:
+    inset 0 1px 0 rgba(255,255,255,0.22),
+    0 2px 6px rgba(0,0,0,0.3);
+}
+
+.confirm-btn-danger:hover {
+  background:
+    linear-gradient(180deg, #cc6247 0%, #9c4634 100%);
+  transform: translateY(-1px);
+  box-shadow:
+    inset 0 1px 0 rgba(255,255,255,0.28),
+    0 4px 12px rgba(0,0,0,0.4);
+}
+
+.confirm-btn-danger-solid {
+  background:
+    linear-gradient(180deg, #d44a36 0%, #a03222 100%);
+  color: #fff;
+  box-shadow:
+    inset 0 1px 0 rgba(255,255,255,0.3),
+    0 2px 8px rgba(0,0,0,0.35);
+}
+
+/* ---------------- Context menu additions ---------------- */
+.context-menu-item.context-menu-delete {
+  color: #e0785f;
+  letter-spacing: 0.3px;
+}
+
+.context-menu-item.context-menu-delete:hover {
+  background: rgba(204, 107, 90, 0.18);
+  color: #f0a08a;
+  padding-left: 22px;
+}

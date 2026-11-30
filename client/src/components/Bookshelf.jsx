@@ -1,10 +1,11 @@
 import { useState } from 'react'
 
-function Bookshelf({ files, shelves, activeShelf, onOpenPdf, onAddToShelf, onRemoveFromShelf, onRenameFile, annotatedFiles = [], favorites = [], onToggleFavorite, viewMode = 'grid' }) {
+function Bookshelf({ files, shelves, activeShelf, onOpenPdf, onAddToShelf, onRemoveFromShelf, onRenameFile, onDeleteFiles, annotatedFiles = [], favorites = [], onToggleFavorite, viewMode = 'grid' }) {
   const [contextMenu, setContextMenu] = useState(null)
   const [renameModal, setRenameModal] = useState(null)
   const [renameValue, setRenameValue] = useState('')
   const [renameError, setRenameError] = useState('')
+  const [deleteModal, setDeleteModal] = useState(null)
 
   const handleContextMenu = (e, file) => {
     e.preventDefault()
@@ -17,25 +18,43 @@ function Bookshelf({ files, shelves, activeShelf, onOpenPdf, onAddToShelf, onRem
 
   const closeContextMenu = () => setContextMenu(null)
 
+  const getDisplayName = (entry) => (entry.name || '').replace(/\.(pdf|regal)$/i, '')
+
+  const memberNames = (entry) => (entry && entry.memberNames) || [entry && entry.name].filter(Boolean)
+
+  const entryAnnotations = (entry) => memberNames(entry).some(n => annotatedFiles.includes(n))
+  const entryFavorite = (entry) => memberNames(entry).some(n => favorites.includes(n))
+  const entryOnShelf = (shelf, entry) => memberNames(entry).some(n => (shelf.files || []).includes(n))
+
+  const isUserShelf = shelves.some(s => s.id === activeShelf)
+
   const handleAddToShelf = (shelfId) => {
-    onAddToShelf(shelfId, contextMenu.file.name)
+    onAddToShelf(shelfId, contextMenu.file)
     closeContextMenu()
   }
 
   const handleRemoveFromShelf = () => {
-    if (activeShelf) {
-      onRemoveFromShelf(activeShelf, contextMenu.file.name)
+    if (activeShelf && isUserShelf) {
+      onRemoveFromShelf(activeShelf, contextMenu.file)
     }
     closeContextMenu()
   }
 
-  const getDisplayName = (filename) => {
-    return filename.replace(/\.(pdf|regal)$/i, '')
+  const handleDownload = () => {
+    const file = contextMenu.file
+    const downloadName = file.pdfFile ? file.pdfFile.name : file.name
+    const url = `/api/files/${encodeURIComponent(downloadName)}/download`
+    const a = document.createElement('a')
+    a.href = url
+    a.download = downloadName
+    document.body.appendChild(a)
+    a.click()
+    a.remove()
+    closeContextMenu()
   }
 
   const handleRenameClick = () => {
-    const displayName = getDisplayName(contextMenu.file.name)
-    setRenameValue(displayName)
+    setRenameValue(getDisplayName(contextMenu.file))
     setRenameError('')
     setRenameModal(contextMenu.file)
     closeContextMenu()
@@ -47,13 +66,13 @@ function Bookshelf({ files, shelves, activeShelf, onOpenPdf, onAddToShelf, onRem
       setRenameError('Name cannot be empty')
       return
     }
-    const result = await onRenameFile(renameModal.name, renameValue.trim())
-    if (result.success) {
+    const result = await onRenameFile(renameModal, renameValue.trim())
+    if (result && result.success) {
       setRenameModal(null)
       setRenameValue('')
       setRenameError('')
     } else {
-      setRenameError(result.error || 'Failed to rename')
+      setRenameError((result && result.error) || 'Failed to rename')
     }
   }
 
@@ -61,6 +80,25 @@ function Bookshelf({ files, shelves, activeShelf, onOpenPdf, onAddToShelf, onRem
     setRenameModal(null)
     setRenameValue('')
     setRenameError('')
+  }
+
+  const handleDeleteClick = () => {
+    setDeleteModal(contextMenu.file)
+    closeContextMenu()
+  }
+
+  const closeDeleteModal = () => setDeleteModal(null)
+
+  const handleDeleteConfirm = (names) => {
+    if (onDeleteFiles) onDeleteFiles(names)
+    closeDeleteModal()
+  }
+
+  const renderEntry = (file) => {
+    const hasAnnotations = entryAnnotations(file)
+    const isRegalpaket = file.type === 'regal'
+    const isFav = entryFavorite(file)
+    return { hasAnnotations, isRegalpaket, isFav }
   }
 
   return (
@@ -74,9 +112,7 @@ function Bookshelf({ files, shelves, activeShelf, onOpenPdf, onAddToShelf, onRem
             </div>
           ) : (
             files.map(file => {
-              const hasAnnotations = annotatedFiles.includes(file.name)
-              const isRegalpaket = file.type === 'regal'
-              const isFavorite = favorites.includes(file.name)
+              const { hasAnnotations, isRegalpaket, isFav } = renderEntry(file)
               return (
                 <div
                   key={file.name}
@@ -85,9 +121,9 @@ function Bookshelf({ files, shelves, activeShelf, onOpenPdf, onAddToShelf, onRem
                   onContextMenu={(e) => handleContextMenu(e, file)}
                 >
                   <div className="list-item-icon">🎼</div>
-                  <span className="list-item-title">{getDisplayName(file.name)}</span>
+                  <span className="list-item-title">{getDisplayName(file)}</span>
                   <div className="list-item-badges">
-                    {isFavorite && <span className="list-badge list-badge-favorite" title="Favorite">★</span>}
+                    {isFav && <span className="list-badge list-badge-favorite" title="Favorite">★</span>}
                     {isRegalpaket && <span className="list-badge list-badge-regal" title="Regalpaket">R</span>}
                     {hasAnnotations && <span className="list-badge list-badge-annotation" title="Has annotations">✏</span>}
                   </div>
@@ -106,8 +142,7 @@ function Bookshelf({ files, shelves, activeShelf, onOpenPdf, onAddToShelf, onRem
               </div>
             ) : (
               files.map(file => {
-                const hasAnnotations = annotatedFiles.includes(file.name)
-                const isRegalpaket = file.type === 'regal'
+                const { hasAnnotations, isRegalpaket, isFav } = renderEntry(file)
                 return (
                   <div
                     key={file.name}
@@ -128,13 +163,13 @@ function Bookshelf({ files, shelves, activeShelf, onOpenPdf, onAddToShelf, onRem
                           <span className="annotation-badge-icon">✏</span>
                         </div>
                       )}
-                      {favorites.includes(file.name) && (
+                      {isFav && (
                         <div className="book-favorite-badge" title="Favorite">
                           <span className="favorite-badge-icon">★</span>
                         </div>
                       )}
                     </div>
-                    <span className="book-title">{getDisplayName(file.name)}</span>
+                    <span className="book-title">{getDisplayName(file)}</span>
                   </div>
                 )
               })
@@ -159,11 +194,28 @@ function Bookshelf({ files, shelves, activeShelf, onOpenPdf, onAddToShelf, onRem
           <button
             className="context-menu-item context-menu-favorite"
             onClick={() => {
-              onToggleFavorite(contextMenu.file.name)
+              onToggleFavorite(contextMenu.file)
               closeContextMenu()
             }}
           >
-            {favorites.includes(contextMenu.file.name) ? '★ Remove from Favorites' : '☆ Add to Favorites'}
+            {entryFavorite(contextMenu.file) ? '★ Remove from Favorites' : '☆ Add to Favorites'}
+          </button>
+          {contextMenu.file.regalFile && contextMenu.file.pdfFile && (
+            <button
+              className="context-menu-item"
+              onClick={() => {
+                onOpenPdf(contextMenu.file.pdfFile)
+                closeContextMenu()
+              }}
+            >
+              Open Original PDF
+            </button>
+          )}
+          <button
+            className="context-menu-item"
+            onClick={handleDownload}
+          >
+            Download PDF
           </button>
           <div className="context-menu-divider"></div>
           <div className="context-menu-header">Add to shelf:</div>
@@ -174,10 +226,10 @@ function Bookshelf({ files, shelves, activeShelf, onOpenPdf, onAddToShelf, onRem
               onClick={() => handleAddToShelf(shelf.id)}
             >
               {shelf.name}
-              {shelf.files.includes(contextMenu.file.name) && ' ✓'}
+              {entryOnShelf(shelf, contextMenu.file) && ' ✓'}
             </button>
           ))}
-          {activeShelf && (
+          {isUserShelf && (
             <>
               <div className="context-menu-divider"></div>
               <button
@@ -188,6 +240,13 @@ function Bookshelf({ files, shelves, activeShelf, onOpenPdf, onAddToShelf, onRem
               </button>
             </>
           )}
+          <div className="context-menu-divider"></div>
+          <button
+            className="context-menu-item context-menu-delete"
+            onClick={handleDeleteClick}
+          >
+            Delete...
+          </button>
         </div>
       )}
 
@@ -214,6 +273,61 @@ function Bookshelf({ files, shelves, activeShelf, onOpenPdf, onAddToShelf, onRem
                 </button>
               </div>
             </form>
+          </div>
+        </div>
+      )}
+
+      {deleteModal && (
+        <div className="confirm-modal-overlay" onClick={closeDeleteModal}>
+          <div className="confirm-modal" onClick={(e) => e.stopPropagation()}>
+            {deleteModal.regalFile && deleteModal.pdfFile ? (
+              <>
+                <h3>Delete Entry</h3>
+                <p className="confirm-modal-message">
+                  This entry contains both a Regalpaket and its original PDF.<br />
+                  What would you like to delete?
+                </p>
+                <div className="confirm-buttons">
+                  <button type="button" className="confirm-btn confirm-btn-cancel" onClick={closeDeleteModal}>
+                    Cancel
+                  </button>
+                  <button
+                    type="button"
+                    className="confirm-btn confirm-btn-danger"
+                    onClick={() => handleDeleteConfirm([deleteModal.regalFile.name])}
+                  >
+                    Delete Regalpaket Only
+                  </button>
+                  <button
+                    type="button"
+                    className="confirm-btn confirm-btn-danger confirm-btn-danger-solid"
+                    onClick={() => handleDeleteConfirm([deleteModal.regalFile.name, deleteModal.pdfFile.name])}
+                  >
+                    Delete Both Files
+                  </button>
+                </div>
+              </>
+            ) : (
+              <>
+                <h3>Delete File</h3>
+                <p className="confirm-modal-message">
+                  Delete <strong>{memberNames(deleteModal)[0]}</strong>?<br />
+                  This cannot be undone.
+                </p>
+                <div className="confirm-buttons">
+                  <button type="button" className="confirm-btn confirm-btn-cancel" onClick={closeDeleteModal}>
+                    Cancel
+                  </button>
+                  <button
+                    type="button"
+                    className="confirm-btn confirm-btn-danger"
+                    onClick={() => handleDeleteConfirm(memberNames(deleteModal))}
+                  >
+                    Delete
+                  </button>
+                </div>
+              </>
+            )}
           </div>
         </div>
       )}
