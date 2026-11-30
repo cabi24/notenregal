@@ -431,3 +431,118 @@ test("metadata: put/get, validation, rename sync, pair-delete retention, and cle
   data = await res.json();
   assert.ok(!data.metadata.clearme);
 });
+
+test("subfolders: recursive scan, organize by composer, nested rename/download, and empty-dir pruning", async (t) => {
+  const { baseUrl, libraryDir } = await startTestServer(t);
+  const session = await setupAndLogin(baseUrl);
+
+  // 1. Path traversal / hidden segments rejected
+  let res = await fetch(baseUrl + "/library/" + encodeURIComponent("../secret.pdf"), { headers: { cookie: session } });
+  assert.equal(res.status, 400);
+  res = await fetch(baseUrl + "/library/" + encodeURIComponent(".hidden/foo.pdf"), { headers: { cookie: session } });
+  assert.equal(res.status, 400);
+
+  // 2. Nested file: recursive scan + nested download with basename disposition
+  const chon = path.join(libraryDir, "Chopin");
+  fs.mkdirSync(chon, { recursive: true });
+  fs.writeFileSync(path.join(chon, "Nocturne.pdf"), "%PDF-1.4\nChopin");
+
+  res = await fetch(baseUrl + "/api/files", { headers: { cookie: session } });
+  assert.equal(res.status, 200);
+  const files = await res.json();
+  const nested = files.find(f => f.name === "Chopin/Nocturne.pdf");
+  assert.ok(nested, "expected Chopin/Nocturne.pdf in file list");
+  assert.equal(nested.folder, "Chopin");
+  assert.equal(nested.type, "pdf");
+
+  res = await fetch(baseUrl + "/api/files/" + encodeURIComponent("Chopin/Nocturne.pdf") + "/download", { headers: { cookie: session } });
+  assert.equal(res.status, 200);
+  const disposition = res.headers.get("content-disposition") || "";
+  assert.ok(disposition.includes("filename=\u0022Nocturne.pdf\u0022"), "disposition: " + disposition);
+  assert.ok(!disposition.includes("Chopin"), "disposition must not include the folder: " + disposition);
+
+  // 3. Organize without composer -> 400
+  fs.writeFileSync(path.join(libraryDir, "Root.pdf"), "%PDF-1.4\nroot");
+  res = await fetch(baseUrl + "/api/files/" + encodeURIComponent("Root.pdf") + "/organize", { method: "POST", headers: jsonHeaders(session) });
+  assert.equal(res.status, 400);
+
+  // 4. Organize with composer set
+  fs.writeFileSync(path.join(libraryDir, "Root.regal"), "fake-regal");
+  res = await fetch(baseUrl + "/api/metadata/" + encodeURIComponent("Root.pdf"), {
+    method: "PUT",
+    headers: jsonHeaders(session),
+    body: JSON.stringify({ composer: "Ludwig van Beethoven" }),
+  });
+  assert.equal(res.status, 200);
+
+  res = await fetch(baseUrl + "/api/shelves", { method: "POST", headers: jsonHeaders(session), body: JSON.stringify({ name: "Test Shelf" }) });
+  assert.equal(res.status, 200);
+  const shelf = await res.json();
+
+  res = await fetch(baseUrl + "/api/favorites", { method: "POST", headers: jsonHeaders(session), body: JSON.stringify({ fileName: "Root.regal" }) });
+  assert.equal(res.status, 200);
+
+  res = await fetch(baseUrl + "/api/shelves/" + encodeURIComponent(shelf.id) + "/files", { method: "POST", headers: jsonHeaders(session), body: JSON.stringify({ fileName: "Root.regal" }) });
+  assert.equal(res.status, 200);
+
+  res = await fetch(baseUrl + "/api/files/" + encodeURIComponent("Root.pdf") + "/organize", { method: "POST", headers: jsonHeaders(session) });
+  assert.equal(res.status, 200);
+  const org = await res.json();
+  assert.equal(org.success, true);
+  assert.equal(org.newName, "Ludwig van Beethoven/Root.pdf");
+  assert.equal(org.folder, "Ludwig van Beethoven");
+  assert.equal(org.movedPair, "Ludwig van Beethoven/Root.regal");
+
+  assert.ok(fs.existsSync(path.join(libraryDir, "Ludwig van Beethoven", "Root.pdf")));
+  assert.ok(fs.existsSync(path.join(libraryDir, "Ludwig van Beethoven", "Root.regal")));
+  assert.ok(!fs.existsSync(path.join(libraryDir, "Root.pdf")));
+  assert.ok(!fs.existsSync(path.join(libraryDir, "Root.regal")));
+
+  res = await fetch(baseUrl + "/api/metadata", { headers: { cookie: session } });
+  const meta = await res.json();
+  assert.ok(meta.metadata["ludwig van beethoven/root"], "metadata key ludwig van beethoven/root missing");
+
+  res = await fetch(baseUrl + "/api/favorites", { headers: { cookie: session } });
+  const favs = await res.json();
+  assert.ok(favs.includes("Ludwig van Beethoven/Root.regal"));
+
+  res = await fetch(baseUrl + "/api/shelves", { headers: { cookie: session } });
+  const shelves = await res.json();
+  assert.ok(shelves.find((s) => s.id === shelf.id).files.includes("Ludwig van Beethoven/Root.regal"));
+
+  // Re-organize is a no-op
+  res = await fetch(baseUrl + "/api/files/" + encodeURIComponent("Ludwig van Beethoven/Root.pdf") + "/organize", { method: "POST", headers: jsonHeaders(session) });
+  assert.equal(res.status, 200);
+  const org2 = await res.json();
+  assert.equal(org2.unchanged, true);
+
+  // 5. Subfolder rename: reject slashes, then rename pair inside subfolder
+  res = await fetch(baseUrl + "/api/files/" + encodeURIComponent("Ludwig van Beethoven/Root.pdf") + "/rename", {
+    method: "PUT",
+    headers: jsonHeaders(session),
+    body: JSON.stringify({ newName: "Bad/Name" }),
+  });
+  assert.equal(res.status, 400);
+
+  res = await fetch(baseUrl + "/api/files/" + encodeURIComponent("Ludwig van Beethoven/Root.pdf") + "/rename", {
+    method: "PUT",
+    headers: jsonHeaders(session),
+    body: JSON.stringify({ newName: "Sonata", renamePair: true }),
+  });
+  assert.equal(res.status, 200);
+  const ren = await res.json();
+  assert.equal(ren.newName, "Ludwig van Beethoven/Sonata.pdf");
+  assert.equal(ren.renamedPair, "Ludwig van Beethoven/Sonata.regal");
+  assert.ok(fs.existsSync(path.join(libraryDir, "Ludwig van Beethoven", "Sonata.pdf")));
+  assert.ok(fs.existsSync(path.join(libraryDir, "Ludwig van Beethoven", "Sonata.regal")));
+  assert.ok(!fs.existsSync(path.join(libraryDir, "Ludwig van Beethoven", "Root.pdf")));
+  assert.ok(!fs.existsSync(path.join(libraryDir, "Ludwig van Beethoven", "Root.regal")));
+
+  // 6. Empty-folder pruning
+  res = await fetch(baseUrl + "/api/files/" + encodeURIComponent("Ludwig van Beethoven/Sonata.pdf"), { method: "DELETE", headers: { cookie: session } });
+  assert.equal(res.status, 200);
+  res = await fetch(baseUrl + "/api/files/" + encodeURIComponent("Ludwig van Beethoven/Sonata.regal"), { method: "DELETE", headers: { cookie: session } });
+  assert.equal(res.status, 200);
+  assert.ok(!fs.existsSync(path.join(libraryDir, "Ludwig van Beethoven")), "empty subfolder should be pruned");
+  assert.ok(fs.existsSync(libraryDir), "library root must remain");
+});
