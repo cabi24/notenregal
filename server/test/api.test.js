@@ -6,7 +6,7 @@ const os = require("node:os");
 const path = require("node:path");
 const archiver = require("archiver");
 
-const REPO = "/home/hermes/dev/notenregal";
+const REPO = path.resolve(__dirname, "..", "..");
 const PASSWORD = "testpass123";
 
 async function startTestServer(t, extraEnv = {}) {
